@@ -1,4 +1,4 @@
-//go:build android
+//go:build android || ios
 
 package main
 
@@ -21,3 +21,4 @@ func GalleryInitialize(dir, cert *C.char) *C.char {
 
 //export GalleryFree
 func GalleryFree(p *C.char) { C.free(unsafe.Pointer(p)) }
+

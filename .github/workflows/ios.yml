@@ -1,0 +1,23 @@
+name: iPhone and iPad
+on:
+  push:
+    branches: [ios/native-gallery]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - run: bash ios/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OneDrive-Gallery-unsigned
+          path: build/Gallery.ipa
+          if-no-files-found: error
