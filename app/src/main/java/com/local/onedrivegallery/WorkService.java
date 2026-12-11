@@ -108,12 +108,12 @@ public final class WorkService extends Service {
     Gallery.unchanged(this,row);String hash=row.optString("hash");
     try(ParcelFileDescriptor fd=Gallery.original(this,row)){
      if(fd==null)throw new Exception("Original unavailable");int nativeFd=ParcelFileDescriptor.dup(fd.getFileDescriptor()).detachFd();
-     String album=body.optBoolean("preserveAlbums",true)?row.optString("album",""):"";JSONObject uploaded=Engine.call("upload",new JSONObject().put("fd",nativeFd).put("size",row.getLong("size")).put("hash",hash).put("name",row.getString("name")).put("conflictBehavior",body.optString("conflictBehavior","fail")).put("destination",target+(album.isEmpty()?"":"/"+album.replaceAll("/+$",""))));
-     outcomes.put(uploaded.put("name",row.getString("name")).put("id",row.getString("id")));
+     String album=body.optBoolean("preserveAlbums",false)?row.optString("album",""):"";JSONObject uploaded=Engine.call("upload",new JSONObject().put("fd",nativeFd).put("size",row.getLong("size")).put("hash",hash).put("name",row.getString("name")).put("conflictBehavior",body.optString("conflictBehavior","fail")).put("destination",target+(album.isEmpty()?"":"/"+album.replaceAll("/+$",""))));
+     uploaded.remove("item");outcomes.put(uploaded.put("name",row.getString("name")).put("id",row.getString("id")));
     }
    }catch(Exception e){if(stopped)break;String reason=e.getMessage()==null?"Upload failed":e.getMessage();outcomes.put(new JSONObject().put("id",row.getString("id")).put("name",row.optString("name")).put("status","error").put("message",reason));}
   }
-  Engine.call("resetCancel");stopped=false;JSONObject value=new JSONObject().put("outcomes",outcomes).put("requested",ids.length()).put("destination",target).put("preserveAlbums",body.optBoolean("preserveAlbums",true));
+  Engine.call("resetCancel");stopped=false;JSONObject value=new JSONObject().put("outcomes",outcomes).put("requested",ids.length()).put("destination",target).put("preserveAlbums",body.optBoolean("preserveAlbums",false));
   try{value.put("comparison",compare(true));}catch(Exception e){value.put("refreshError",e.getMessage());}return value;
  }
  @Override public void onTimeout(int startId,int type){stopped=true;try{Engine.call("cancel");}catch(Exception ignored){}synchronized(lock){reserved=false;try{job.put("status","error").put("message","Android stopped the background task. Refresh before retrying.");}catch(Exception ignored){}}stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}

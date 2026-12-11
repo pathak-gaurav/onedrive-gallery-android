@@ -596,7 +596,33 @@ func thumbnail(ctx context.Context, id string) (any, error) {
 	}
 	return M{"data": base64.StdEncoding.EncodeToString(b), "mime": "image/jpeg"}, nil
 }
+
+// The service runs one upload batch at a time. Cache only successful lookups.
+type folderLookup struct{ parent, name string }
+
+var uploadFolders = map[folderLookup]string{}
+
 func ensureFolder(ctx context.Context, parent, name string) (string, error) {
+	key := folderLookup{parent, name}
+	mu.Lock()
+	id := uploadFolders[key]
+	mu.Unlock()
+	if id != "" {
+		return id, nil
+	}
+	id, err := resolveFolder(ctx, parent, name)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		return "", errors.New("Microsoft did not return a folder ID")
+	}
+	mu.Lock()
+	uploadFolders[key] = id
+	mu.Unlock()
+	return id, nil
+}
+func resolveFolder(ctx context.Context, parent, name string) (string, error) {
 	entries, e := children(ctx, parent)
 	if e != nil {
 		return "", e
@@ -686,7 +712,7 @@ func upload(ctx context.Context, m M) (any, error) {
 		return nil, errors.New("Unsupported Microsoft upload location")
 	}
 	transport := uploadClient
-	buf := make([]byte, 5*1024*1024)
+	buf := make([]byte, min(size, 5*1024*1024))
 	var result M
 	for offset := int64(0); offset < size; {
 		if canceled.Load() {
@@ -725,10 +751,14 @@ func upload(ctx context.Context, m M) (any, error) {
 		return nil, errors.New("Microsoft did not confirm the completed upload. Compare again")
 	}
 	uploadedName := str(result, "name")
-	if uploadedName == "" { uploadedName = name }
+	if uploadedName == "" {
+		uploadedName = name
+	}
 	uploaded := toItem(result, path.Join(dest, uploadedName))
 	mu.Lock()
-	publishIndexLocked(append(index, uploaded), indexComplete)
+	index = append(index, uploaded)
+	indexBySize[uploaded.Size] = append(indexBySize[uploaded.Size], uploaded)
+	indexVersion++
 	mu.Unlock()
 	if uploaded.Size != size || uploaded.Hash != expected {
 		return M{"status": "review", "message": "Upload completed, but Microsoft has not confirmed the original checksum. Compare again", "item": uploaded}, nil
@@ -772,6 +802,9 @@ func Call(operation, body string) (result string) {
 		}
 		value = M{"ok": true}
 	case "resetCancel":
+		mu.Lock()
+		uploadFolders = map[folderLookup]string{}
+		mu.Unlock()
 		canceled.Store(false)
 		value = M{"ok": true}
 	case "invalidateIndex":

@@ -2,6 +2,8 @@ param([switch]$Emulator)
 $ErrorActionPreference='Stop'
 $projectRoot=$PSScriptRoot
 $toolRoot=Join-Path $env:LOCALAPPDATA 'OneDrive Gallery Build'
+$packagedTools=Join-Path $env:LOCALAPPDATA 'Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Local\OneDrive Gallery Build'
+if(!(Test-Path (Join-Path $toolRoot 'signing\gallery.jks')) -and (Test-Path (Join-Path $packagedTools 'signing\gallery.jks'))){$toolRoot=$packagedTools}
 $sdk=Join-Path $env:LOCALAPPDATA 'Android\Sdk'
 $go=Join-Path $toolRoot 'go\bin\go.exe'
 $jdk=Get-ChildItem -LiteralPath $toolRoot -Directory -Filter 'jdk-17*' | Select-Object -First 1

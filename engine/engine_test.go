@@ -63,7 +63,7 @@ func TestQuickXorOriginalFDAndEncoding(t *testing.T) {
 	}
 	f.Write(data)
 	f.Seek(0, 0)
-	got, err := hashFD(duplicateTestFD(t,f))
+	got, err := hashFD(duplicateTestFD(t, f))
 	f.Close()
 	if err != nil || got != "jaDAEKgAAAAAAAAABAAAAAAAAAA=" {
 		t.Fatalf("%s %v", got, err)
@@ -221,9 +221,13 @@ func TestUploadStreamsChunksAndRefusesOverwrite(t *testing.T) {
 		}
 		return responseJSON(201, M{"id": "new", "name": "photo.jpg", "size": len(data), "file": M{"hashes": M{"quickXorHash": expected}}}), nil
 	})}
-	result, err := upload(context.Background(), M{"fd": float64(duplicateTestFD(t,f)), "size": float64(len(data)), "hash": expected, "name": "photo.jpg", "destination": ""})
+	result, err := upload(context.Background(), M{"fd": float64(duplicateTestFD(t, f)), "size": float64(len(data)), "hash": expected, "name": "photo.jpg", "destination": ""})
 	if err != nil {
 		t.Fatal(err)
+	}
+	matched, err := match(int64(len(data)), expected)
+	if err != nil || matched["status"] != "uploaded" {
+		t.Fatal("Next upload cannot see the completed file")
 	}
 	if chunks != 2 || result.(M)["status"] != "uploaded" {
 		t.Fatalf("%+v", result)
@@ -266,4 +270,30 @@ func TestRcloneOAuthStartsWithoutClientIDSetup(t *testing.T) {
 		}
 	}
 	t.Fatal("OAuth did not stop after cancellation")
+}
+
+func TestUploadFolderLookupIsScopedToBatch(t *testing.T) {
+	old := client
+	t.Cleanup(func() { client = old; Call("resetCancel", "{}") })
+	Call("resetCancel", "{}")
+	calls := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if r.Method != "GET" {
+			t.Fatal("Unexpected folder creation")
+		}
+		return responseJSON(200, M{"value": []M{{"name": "Trip", "folder": M{}, "id": "destination"}}}), nil
+	})}
+	for i := 0; i < 3; i++ {
+		if i == 2 {
+			Call("resetCancel", "{}")
+		}
+		id, err := ensureFolder(context.Background(), "", "Trip")
+		if err != nil || id != "destination" {
+			t.Fatal(id, err)
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("Expected one lookup per batch, got %d", calls)
+	}
 }

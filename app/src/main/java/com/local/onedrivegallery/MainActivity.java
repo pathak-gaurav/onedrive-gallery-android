@@ -24,10 +24,13 @@ public final class MainActivity extends Activity {
  @Override public void onCreate(Bundle saved){
   super.onCreate(saved);
   android.widget.FrameLayout safeArea=new android.widget.FrameLayout(this);
-  safeArea.setBackgroundColor(android.graphics.Color.rgb(248,250,252));
+  boolean night=(getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)==android.content.res.Configuration.UI_MODE_NIGHT_YES;
+  safeArea.setBackgroundColor(night?0xff10141b:0xfff8faff);
+  int light=WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS|WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+  getWindow().getInsetsController().setSystemBarsAppearance(night?0:light,light);
   web=new WebView(this);
   safeArea.addView(web,new android.widget.FrameLayout.LayoutParams(-1,-1));
-  safeArea.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets edges=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(edges.left,edges.top,edges.right,edges.bottom);return WindowInsets.CONSUMED;});
+  safeArea.setOnApplyWindowInsetsListener((v,insets)->{android.graphics.Insets edges=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());v.setPadding(edges.left,edges.top,edges.right,edges.bottom);return WindowInsets.CONSUMED;});
   setContentView(safeArea);safeArea.requestApplyInsets();
   WebSettings settings=web.getSettings();settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);settings.setSupportMultipleWindows(false);settings.setJavaScriptCanOpenWindowsAutomatically(false);
   web.setWebViewClient(new WebViewClient(){
@@ -49,7 +52,7 @@ public final class MainActivity extends Activity {
    }
   });
   web.setWebChromeClient(new WebChromeClient());web.addJavascriptInterface(new Bridge(),"Native");web.loadUrl(ORIGIN);
-  getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0,()->{if(web.canGoBack())web.goBack();else web.evaluateJavascript("window.appBack?.()",null);});
+  getOnBackInvokedDispatcher().registerOnBackInvokedCallback(0,()->{if(web.canGoBack())web.goBack();else web.evaluateJavascript("window.appBack?.()",value->{if("\"home\"".equals(value))moveTaskToBack(true);});});
  }
  private WebResourceResponse response(String mime,byte[] bytes,int code){
   java.util.Map<String,String> headers=new java.util.HashMap<>();headers.put("Cache-Control","no-store");headers.put("X-Content-Type-Options","nosniff");headers.put("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");return new WebResourceResponse(mime,"UTF-8",code,code==200?"OK":"Unavailable",headers,new ByteArrayInputStream(bytes));
