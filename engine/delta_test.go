@@ -308,6 +308,115 @@ func TestRecentlyVerifiedScanDoesNotRecrawlEveryFolder(t *testing.T) {
 	}
 }
 
+func TestVerificationFollowsPaginatedChildrenAtDepth(t *testing.T) {
+	setupDelta(t)
+	visible := deltaFile("visible", "root", "visible.jpg", "visible-hash")
+	parts := []string{"Archive", "2023", "2024", "Trips", "Spring", "Originals", "RAW", "Keepers"}
+	entries := []M{visible}
+	parent := "root"
+	for i, name := range parts {
+		id := fmt.Sprintf("folder-%d", i)
+		entries = append(entries, deltaFolder(id, parent, name))
+		parent = id
+	}
+	leaf := parent
+	filler := []M{}
+	for i := 0; i < 250; i++ {
+		filler = append(filler, deltaFile(fmt.Sprintf("filler-%d", i), leaf, fmt.Sprintf("filler-%d.jpg", i), "filler-hash"))
+	}
+	deep := deltaFile("deep", leaf, "deep.jpg", "deep-hash")
+	childPages := 0
+	base := transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), visible}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if r.Method == "GET" && strings.Contains(r.URL.Path, "/children") && strings.Contains(r.URL.Path, leaf) {
+			childPages++
+			page := r.URL.Query().Get("page")
+			if page == "" {
+				values := []any{}
+				for _, f := range filler[:200] {
+					values = append(values, f)
+				}
+				return responseJSON(200, M{"value": values, "@odata.nextLink": graphRoot + "/drives//items/" + leaf + "/children?page=2"}), nil
+			}
+			if page == "2" {
+				values := []any{}
+				for _, f := range filler[200:] {
+					values = append(values, f)
+				}
+				return responseJSON(200, M{"value": values, "@odata.nextLink": graphRoot + "/drives//items/" + leaf + "/children?page=3"}), nil
+			}
+			return responseJSON(200, M{"value": []any{deep}}), nil
+		}
+		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		if r.Method == "GET" && strings.Contains(r.URL.Path, "/children") {
+			parts := strings.Split(r.URL.Path, "/")
+			parent := "root"
+			for i, part := range parts {
+				if part == "items" && i+2 < len(parts) {
+					parent = parts[i+1]
+				}
+			}
+			values := []any{}
+			for _, entry := range entries {
+				if str(child(entry, "parentReference"), "id") == parent {
+					values = append(values, entry)
+				}
+			}
+			return responseJSON(200, M{"value": values}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})
+	client = &http.Client{Transport: base}
+	items, err := syncDelta(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if childPages != 3 {
+		t.Fatalf("paginated children were not fully followed: %d pages", childPages)
+	}
+	want := strings.Join(parts, "/") + "/deep.jpg"
+	paths := map[string]string{}
+	for _, item := range items {
+		paths[item.ID] = item.Path
+	}
+	if paths["deep"] != want {
+		t.Fatalf("file on the last paginated page at depth 8 missing: got %q want %q", paths["deep"], want)
+	}
+	if len(items) != 252 {
+		t.Fatalf("expected 252 files (visible + 250 fillers + deep), got %d", len(items))
+	}
+	if got, _ := match(42, "deep-hash"); got["status"] != "uploaded" {
+		t.Fatal("deep paginated file stayed invisible after verification")
+	}
+}
+
+func TestFolderScanFollowsPaginatedChildren(t *testing.T) {
+	setupDelta(t)
+	deep := deltaFile("deep", "root", "last.jpg", "deep-hash")
+	pages := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/children") {
+			pages++
+			if r.URL.Query().Get("page") == "" {
+				return responseJSON(200, M{"value": []any{}, "@odata.nextLink": graphRoot + "/drives//items/root/children?page=2"}), nil
+			}
+			return responseJSON(200, M{"value": []any{deep}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	items, err := scan(context.Background(), "root", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pages != 2 || len(items) != 1 || items[0].ID != "deep" {
+		t.Fatalf("folder scan did not follow children pagination: pages=%d items=%+v", pages, items)
+	}
+}
+
 func TestChangedContentCannotKeepAnOmittedOldChecksum(t *testing.T) {
 	node := deltaFile("a", "root", "photo.jpg", "old")
 	node = mergeDelta(node, M{"id": "a", "eTag": "new", "file": M{"mimeType": "image/jpeg"}})
