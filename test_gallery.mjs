@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {filterPhone,mediaDate,extraCloudFilters,dateRange,mergeLiveRows,selectablePhone} from './app/src/main/assets/gallery-model.mjs';
+import {filterPhone,mediaDate,extraCloudFilters,dateRange,mergeLiveRows,selectablePhone,phoneSelectionBreakdown} from './app/src/main/assets/gallery-model.mjs';
 const f={search:'',type:'all',min:'',max:'',sort:'newest',format:'all','status-filter':'all','date-from':'','date-to':''};
 const rows=[{id:'a',name:'old.jpg',album:'DCIM/',type:'image',status:'missing',size:100,taken:new Date(2026,9,1,12).getTime(),modified:1},{id:'b',name:'new.mp4',album:'Movies/',type:'video',status:'uploaded',size:200,taken:new Date(2026,9,2,23,59).getTime(),modified:2},{id:'c',name:'same.jpg',album:'DCIM/',type:'image',status:'unknown',size:300,taken:0,modified:new Date(2026,9,3,0,0).getTime()/1000}];
 test('date search includes the full end date and prefers captured date',()=>{
@@ -25,13 +25,22 @@ test('live batches replace provisional records and reset on a new comparison',()
  mergeLiveRows(store,{id:1,cursor:1,rows:[{id:'a',version:1,status:'pending'}]},1);assert.equal(store.get('a').status,'uploaded');
  mergeLiveRows(store,{id:2,cursor:1,rows:[{id:'b',version:1,status:'pending'}]},1);assert.deepEqual([...store.keys()],['b']);
 });
-test('only positive matches can be selected for removal before final verification',()=>{
+test('upload and verified-removal eligibility rules',()=>{
  assert.equal(selectablePhone({status:'uploaded',provisional:true},'remove',true),true);
  assert.equal(selectablePhone({status:'uploaded'},'remove',false),true);
  assert.equal(selectablePhone({status:'missing',provisional:true},'upload',true),false);
  assert.equal(selectablePhone({status:'uploaded'},'remove',true),true);
  assert.equal(selectablePhone({status:'missing'},'upload',true),true);
  for(const status of ['pending','hashing','unknown'])for(const action of ['upload','remove'])assert.equal(selectablePhone({status},action,true),false);
+});
+test('mixed phone selections expose uploadable, backed-up and unconfirmed counts',()=>{
+ const breakdown=phoneSelectionBreakdown(rows,new Set(['a','b','c']),true);
+ assert.deepEqual(breakdown.files.map(r=>r.id),['a','b','c']);
+ assert.deepEqual(breakdown.uploadable.map(r=>r.id),['a']);
+ assert.deepEqual(breakdown.backedUp.map(r=>r.id),['b']);
+ assert.deepEqual(breakdown.unconfirmed.map(r=>r.id),['a','c']);
+ assert.equal(phoneSelectionBreakdown(rows,new Set(['a']),false).uploadable.length,0);
+ assert.equal(phoneSelectionBreakdown(rows,new Set(['missing-id']),true).files.length,0);
 });
 test('checking filter includes pending originals and actively hashing originals',()=>{
  assert.equal(filterPhone([{...rows[0],status:'pending'},{...rows[1],status:'hashing'},{...rows[2],status:'uploaded'}],{...f,'status-filter':'pending'}).length,2);

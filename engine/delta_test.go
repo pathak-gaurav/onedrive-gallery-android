@@ -179,6 +179,70 @@ func TestVerifiedScanFindsFoldersDeltaMissed(t *testing.T) {
 	}
 }
 
+func TestVerifiedScanRecursesBeyondOneFolderLevel(t *testing.T) {
+	setupDelta(t)
+	visible := deltaFile("visible", "root", "visible.jpg", "visible-hash")
+	parts := []string{"Archive", "2024", "Trips", "Originals", "Edits"}
+	entries := []M{visible}
+	parent := "root"
+	for i, name := range parts {
+		id := fmt.Sprintf("folder-%d", i)
+		entries = append(entries, deltaFolder(id, parent, name))
+		parent = id
+	}
+	deep := deltaFile("deep", parent, "deep.jpg", "deep-hash")
+	entries = append(entries, deep)
+	base := transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), visible}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})
+	client = &http.Client{Transport: verificationTransport(base, entries...)}
+	items, err := syncDelta(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(parts, "/") + "/deep.jpg"
+	found := false
+	for _, item := range items {
+		if item.ID == "deep" && item.Path == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("deep verification did not restore %s: %+v", want, items)
+	}
+	if got, _ := match(42, "deep-hash"); got["status"] != "uploaded" {
+		t.Fatal("deeply nested file stayed invisible after verification")
+	}
+}
+
+func TestFolderScanRecursesBeyondOneFolderLevel(t *testing.T) {
+	setupDelta(t)
+	parts := []string{"Archive", "2024", "Trips", "Originals", "Edits"}
+	entries := []M{}
+	parent := "root"
+	for i, name := range parts {
+		id := fmt.Sprintf("folder-%d", i)
+		entries = append(entries, deltaFolder(id, parent, name))
+		parent = id
+	}
+	entries = append(entries, deltaFile("deep", parent, "deep.jpg", "deep-hash"))
+	base := transportFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})
+	client = &http.Client{Transport: verificationTransport(base, entries...)}
+	items, err := scan(context.Background(), "root", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(parts, "/") + "/deep.jpg"
+	if len(items) != 1 || items[0].Path != want {
+		t.Fatalf("folder scan did not recurse to %s: %+v", want, items)
+	}
+}
+
 func TestMissingDeltaChecksumsAreRepaired(t *testing.T) {
 	setupDelta(t)
 	unhashed := deltaFile("missing-hash", "root", "photo.jpg", "")

@@ -90,13 +90,20 @@ public final class WorkService extends Service {
   }finally{if(!cloud.isDone()){Engine.call("cancel");try{cloud.get(10,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception ignored){}}cloudWorker.shutdown();}
  }
  JSONObject verifyPhoneDelete(JSONObject body)throws Exception{
-  JSONArray ids=body.getJSONArray("ids");if(ids.length()==0||ids.length()>100)throw new Exception("Select between 1 and 100 matched phone files per deletion batch.");
-  for(int i=0;i<ids.length();i++)if(!Gallery.known(ids.getString(i)).getString("status").equals("uploaded"))throw new Exception("Only matched originals can be removed from the phone.");
-  progress("Rechecking the selected cloud originals…",0,ids.length());
+  JSONArray ids=body.getJSONArray("ids");if(ids.length()==0||ids.length()>100)throw new Exception("Select between 1 and 100 phone files per deletion batch.");
+  boolean allowUnconfirmed=body.optBoolean("allowUnconfirmed",false);int verified=0,unconfirmed=0;
   for(int i=0;i<ids.length();i++){
-   if(stopped)throw new Exception("Phone deletion verification stopped");JSONObject row=Gallery.known(ids.getString(i));progress("Verifying backed-up original "+(i+1)+" of "+ids.length(),i,ids.length());Gallery.unchanged(this,row);String hash=Gallery.hash(this,row);Gallery.unchanged(this,row);Engine.call("verifyMatch",new JSONObject().put("size",row.getLong("size")).put("hash",hash));
+   String status=Gallery.known(ids.getString(i)).getString("status");
+   if(status.equals("uploaded"))verified++;
+   else{if(!allowUnconfirmed)throw new Exception("Some selected phone files are not confirmed in OneDrive. Review the deletion warning before continuing.");unconfirmed++;}
   }
-  return PhoneDeletion.prepare(ids);
+  progress("Rechecking the selected phone files…",0,ids.length());
+  for(int i=0;i<ids.length();i++){
+   if(stopped)throw new Exception("Phone deletion verification stopped");JSONObject row=Gallery.known(ids.getString(i));progress("Checking phone file "+(i+1)+" of "+ids.length(),i,ids.length());
+   if(row.getString("status").equals("uploaded")){Gallery.unchanged(this,row);String hash=Gallery.hash(this,row);Gallery.unchanged(this,row);Engine.call("verifyMatch",new JSONObject().put("size",row.getLong("size")).put("hash",hash));}
+   else Gallery.unchanged(this,row);
+  }
+  return PhoneDeletion.prepare(ids).put("verified",verified).put("unconfirmed",unconfirmed);
  }
  JSONObject upload(JSONObject body)throws Exception{
   JSONArray ids=body.getJSONArray("ids");if(ids.length()==0)throw new Exception("Select missing files first");String target=body.getString("destination");

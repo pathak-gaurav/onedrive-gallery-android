@@ -1,5 +1,5 @@
 import {bytes,filterGroups,markExtras,selectFile,selectionPlans} from './model.mjs';
-import {mediaDate,filterPhone,extraCloudFilters,mergeLiveRows,selectablePhone} from './gallery-model.mjs';
+import {mediaDate,filterPhone,extraCloudFilters,mergeLiveRows,selectablePhone,phoneSelectionBreakdown} from './gallery-model.mjs';
 const $=id=>document.getElementById(id),pending=new Map();let seq=0;
 function api(op,body={}){return new Promise((resolve,reject)=>{const id=String(++seq);pending.set(id,{resolve,reject});if(!window.Native){pending.delete(id);reject(new Error('This screen runs inside the Android app.'));return;}window.Native.request(id,op,JSON.stringify(body));});}
 window.nativeResult=(id,json)=>{const promise=pending.get(String(id));if(!promise)return;pending.delete(String(id));try{const data=JSON.parse(json);if(data.error)promise.reject(new Error(data.error));else promise.resolve(data);}catch(e){promise.reject(e);}};
@@ -9,10 +9,9 @@ const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.classNa
 const message=(text,error=false)=>{$('notice').textContent=text;$('notice').classList.toggle('error',error);};
 const guarded=fn=>async(...args)=>{try{await fn(...args);}catch(e){message(e.message,true);}};
 const report=()=>s.reports[s.mode];
-const removing=()=>s.mode==='phone'&&$('phone-action').value==='remove';
-const canInterrupt=()=>removing()&&s.jobOperation==='compare';
+const canInterrupt=()=>s.mode==='phone'&&s.jobOperation==='compare';
 function currentFolder(){return s.folder.at(-1)||{id:'',path:''};}
-function setBusy(busy){s.busy=busy;$('grant').disabled=busy;for(const id of ['login','rescan','compare','scan-folder','mark','review','permission','folder-up','browse-upload','reconnect'])$(id).disabled=busy;$('mark').disabled=busy&&!canInterrupt();for(const b of $('folders').querySelectorAll('button'))b.disabled=busy;for(const box of $('results').querySelectorAll('input[type=checkbox]')){const row=s.mediaMap.get(box.dataset.file);box.disabled=(busy&&!canInterrupt())||(s.mode==='phone'&&(!row||!selectablePhone(row,$('phone-action').value,s.phoneFresh)));}updateSelection();}
+function setBusy(busy){s.busy=busy;$('grant').disabled=busy;for(const id of ['login','rescan','compare','scan-folder','mark','review','permission','folder-up','browse-upload','reconnect'])$(id).disabled=busy;$('mark').disabled=busy&&!canInterrupt();for(const b of $('folders').querySelectorAll('button'))b.disabled=busy;for(const box of $('results').querySelectorAll('input[type=checkbox]'))box.disabled=busy&&!canInterrupt();updateSelection();}
 function filters(){return Object.fromEntries(filterIds.map(id=>[id,$(id).value]));}
 function filtered(){
  const f=filters();if(Number(f.min)<0||Number(f.max)<0||f.min!==''&&f.max!==''&&Number(f.min)>Number(f.max))throw new Error('Use a maximum size at least as large as the minimum.');
@@ -26,6 +25,8 @@ function showDestination(){
 $('upload-folder').oninput=showDestination;
 $('preserve-albums').onchange=showDestination;
 $('dock-clear').onclick=()=>$('clear').click();
+$('dock-upload').onclick=guarded(reviewPhoneUpload);
+$('dock-delete').onclick=guarded(()=>reviewPhoneDeletion(phoneSelectionBreakdown(s.media,s.phoneSelected,s.phoneFresh).files));
 $('dock-review').onclick=()=>$('review').click();
 function openSheet(id){
  const sheet=$(id);
@@ -65,43 +66,49 @@ function layout(items){
  $('status-chips').hidden=!phone||!ready;
  document.querySelector('.actions').hidden=!ready;
  document.querySelector('.section-heading').hidden=phone||folder&&!ready;
- $('upload-destination').hidden=removing();
+ $('upload-destination').hidden=!phone;
  $('sync-title').textContent=ready?s.media.length.toLocaleString()+' on this phone':'Check your backups';
  $('sync-copy').textContent=ready?(s.phoneFresh?'Comparison complete':s.busy?'Checking OneDrive…':'Continue to update matches'):'Find photos and videos missing from OneDrive.';
- $('mark').disabled=!items.length||(s.busy&&!canInterrupt())||phone&&!removing()&&!s.phoneFresh;
+ $('mark').disabled=!items.length||(s.busy&&!canInterrupt());
  $('filter-open').classList.toggle('active',filterIds.some(id=>id!=='status-filter'&&$(id).value!==defaultFilter(id)));
  for(const option of $('sort').options)option.hidden=phone&&['savings','copies'].includes(option.value);
 }
 function updateSelection(){
  const phone=s.mode==='phone';let n=0;
  if(phone)n=s.phoneSelected.size;else for(const ids of s.queues[s.mode].values())n+=ids.size;
- $('review').textContent=phone?(removing()?`Delete from phone (${n})`:`Upload selected (${n})`):`Review deletion (${n})`;
- $('review').className=phone&&!removing()?'primary':'danger';$('review').disabled=(s.busy&&!canInterrupt())||s.confirming||!n||phone&&!removing()&&!s.phoneFresh||!phone&&!report()?.fresh;
+ const blocked=(s.busy&&!canInterrupt())||s.confirming;
+ if(phone){
+  const breakdown=phoneSelectionBreakdown(s.media,s.phoneSelected,s.phoneFresh);
+  $('dock-upload').textContent=`Upload (${breakdown.uploadable.length})`;
+  $('dock-upload').disabled=blocked||!n;
+  $('dock-delete').textContent=`Delete from phone (${n})`;
+  $('dock-delete').disabled=blocked||!n;
+ }else{
+  $('review').textContent=`Review deletion (${n})`;
+  $('review').className='danger';$('review').disabled=blocked||!n||!report()?.fresh;
+  $('dock-review').textContent=$('review').textContent;
+  $('dock-review').disabled=$('review').disabled;
+  $('dock-review').className=$('review').className;
+ }
+ $('dock-upload').hidden=!phone;$('dock-delete').hidden=!phone;$('dock-review').hidden=phone;
  $('selection-dock').hidden=!n||s.busy&&!canInterrupt();
  document.body.classList.toggle('has-selection',!$('selection-dock').hidden);
- $('dock-review').textContent=$('review').textContent;
- $('dock-review').disabled=$('review').disabled;
- $('dock-review').className=$('review').className;
- $('clear').disabled=(s.busy&&!canInterrupt())||!n;$('selection-note').textContent=`${n} ${phone?'local files':'cloud copies'} selected across filters in this tab.`;
+ $('clear').disabled=(s.busy&&!canInterrupt())||!n;
+ $('selection-note').hidden=!(phone&&s.selecting);
+ if(phone)$('selection-note').textContent=n?`${n} selected. Choose Upload or Delete from phone below.`:'Tap photos to select them, then choose Upload or Delete from phone below.';
 }
 function copyCard(file,group,reuse){
  const phone=!group,card=node('article','copy');const selected=phone?s.phoneSelected.has(file.id):s.queues[s.mode].get(group.id)?.has(file.id);card.classList.toggle('selected',!!selected);
  const showPreview=()=>api('preview',{source:phone?'phone':'cloud',id:file.id}),openPreview=guarded(showPreview);
  const preview=reuse||node('button','preview');preview.type='button';
  const previewLabel=()=>phone&&s.selecting?`${check.checked?'Deselect':'Select'} ${file.name}`:`${file.type==='video'?'Play':'Preview'} ${phone?file.name:file.path}`;
- const blocked=()=>{
-  if(s.busy&&!canInterrupt())return 'Wait for the current task or pause it before changing selection.';
-  if(['pending','hashing'].includes(file.status))return 'This original is still being checked.';
-  if(removing())return file.status==='unknown'?'The OneDrive copy must be verified before deletion.':'Only backed-up originals can be deleted from this phone.';
-  if(file.status==='unknown')return 'Review this original before selecting it for upload.';
-  return 'Only originals confirmed missing from OneDrive can be selected for upload.';
- };
+ const blocked=()=>'Wait for the current task or pause it before changing selection.';
  preview.onclick=guarded(async()=>{if(phone&&s.selecting){if(check.disabled){message(blocked(),true);return;}check.click();return;}await showPreview();});
  if(!reuse){const image=node('img');image.loading='lazy';image.decoding='async';image.alt=file.name;image.src=`/thumb/${phone?'phone':'cloud'}?id=${encodeURIComponent(file.id)}`;image.addEventListener('error',()=>{image.remove();preview.append(node('span','placeholder',file.type==='video'?'▷':'▧'));},{once:true});preview.append(image);}preview.classList.toggle('video',file.type==='video');card.append(preview);
- const body=node('div','copy-body'),label=node('label');const check=node('input');check.type='checkbox';check.dataset.file=file.id;check.checked=!!selected;check.disabled=(s.busy&&!canInterrupt())||(phone&&!selectablePhone(file,$('phone-action').value,s.phoneFresh));
- check.setAttribute('aria-label',`${phone?(removing()?'Delete phone copy':'Select for upload'):'Delete'} ${phone?file.album+file.name:file.path}`);preview.setAttribute('aria-label',previewLabel());
- check.onchange=()=>{if(phone){const cached=s.phoneCards.get(file.id);if(cached)cached.key=null;if(check.checked&&removing()&&s.phoneSelected.size>=100){check.checked=false;message('Up to 100 phone originals per deletion batch.',true);return;}if(check.checked)s.phoneSelected.add(file.id);else s.phoneSelected.delete(file.id);preview.setAttribute('aria-label',previewLabel());}else if(!selectFile(group,s.queues[s.mode],file.id,check.checked)){check.checked=false;message('Keep at least one copy in every group.',true);}card.classList.toggle('selected',check.checked);updateSelection();};
- label.append(check,document.createTextNode(phone?(removing()?'Delete phone copy':'Select for upload'):'Select to delete'));body.append(label);
+ const body=node('div','copy-body'),label=node('label');const check=node('input');check.type='checkbox';check.dataset.file=file.id;check.checked=!!selected;check.disabled=s.busy&&!canInterrupt();
+ check.setAttribute('aria-label',`${phone?'Select':'Delete'} ${phone?file.album+file.name:file.path}`);preview.setAttribute('aria-label',previewLabel());
+ check.onchange=()=>{if(phone){const cached=s.phoneCards.get(file.id);if(cached)cached.key=null;if(check.checked)s.phoneSelected.add(file.id);else s.phoneSelected.delete(file.id);preview.setAttribute('aria-label',previewLabel());}else if(!selectFile(group,s.queues[s.mode],file.id,check.checked)){check.checked=false;message('Keep at least one copy in every group.',true);}card.classList.toggle('selected',check.checked);updateSelection();};
+ label.append(check,document.createTextNode(phone?'Select':'Select to delete'));body.append(label);
  if(phone){const status={uploaded:file.provisional?'Match found · checking changes':'Already uploaded',missing:'Not uploaded',unknown:'Needs review',pending:'Checking OneDrive…',hashing:'Reading original…'}[file.status]||file.status;body.append(node('p','badge '+file.status,status));}
  body.append(node('p','path',phone?(file.album||'')+file.name:file.path));
  const dims=file.width&&file.height?`${file.width} × ${file.height} · `:'';const date=new Date(mediaDate(file));body.append(node('div','metadata',`${bytes(file.size)} · ${dims}${file.taken?'Taken':'Modified'} ${date.toLocaleString()}${file.duration?' · '+Math.round(file.duration/1000)+' sec':''}`));
@@ -124,7 +131,7 @@ function render(){
  const items=filtered(),phone=s.mode==='phone',pageSize=phone?60:12;const max=Math.max(1,Math.ceil(items.length/pageSize));s.page=Math.min(s.page,max-1);const result=$('results');result.replaceChildren();
  layout(items);if(!items.length&&(phone?s.media.length:report()))result.append(node('div','empty',phone?(s.media.length?'No local files match these filters.':'Compare your phone to see what’s already uploaded.'):(report()?'No duplicate groups found in this scan.':'Start a scan to find duplicate candidates.')));
  const visible=items.slice(s.page*pageSize,(s.page+1)*pageSize);
- if(phone){const grid=node('div','phone-grid'),next=new Map();for(const file of visible){const key=`${file.version}:${s.phoneSelected.has(file.id)}:${s.busy}:${s.phoneFresh}:${$('phone-action').value}:${s.selecting}`,old=s.phoneCards.get(file.id);const card=old?.key===key?old.card:copyCard(file,null,old?.card.querySelector('.preview'));next.set(file.id,{key,card});if(['newest','oldest'].includes($('sort').value)){
+ if(phone){const grid=node('div','phone-grid'),next=new Map();for(const file of visible){const key=`${file.version}:${s.phoneSelected.has(file.id)}:${s.busy}:${s.phoneFresh}:${s.selecting}`,old=s.phoneCards.get(file.id);const card=old?.key===key?old.card:copyCard(file,null,old?.card.querySelector('.preview'));next.set(file.id,{key,card});if(['newest','oldest'].includes($('sort').value)){
  const date=new Date(mediaDate(file)),month=Number.isFinite(+date)?date.toLocaleDateString(undefined,{month:'long',year:'numeric'}):'Undated';
  if(grid.dataset.month!==month){grid.dataset.month=month;grid.append(node('h3','month',month));}
  }grid.append(card);}s.phoneCards=next;result.append(grid);$('counts').textContent=`${items.length.toLocaleString()} items`;renderChips();}
@@ -139,7 +146,7 @@ async function changeMode(mode){
  if($('filters').open)$('filters').close();
  window.scrollTo(0,0);if(mode!=='phone')s.selecting=false;s.page=0;populateFormats();for(const id of filterIds)if(s.filters[mode])$(id).value=s.filters[mode][id];else $(id).value=defaultFilter(id);
  for(const m of ['all','folder','phone'])$(`tab-${m}`).setAttribute('aria-selected',String(mode===m));$('folder-controls').hidden=mode!=='folder';$('phone-controls').hidden=mode!=='phone';$('cloud-filters').hidden=mode==='phone';$('phone-filter').hidden=mode!=='phone';
- $('status-chips').hidden=mode!=='phone';$('phone-action-wrap').hidden=mode!=='phone';$('view-title').textContent=mode==='phone'?'Your phone library':mode==='folder'?'Folder duplicates':'Free up space';$('rescan').textContent=mode==='phone'?'Continue / refresh':mode==='folder'?'Rescan folder':'Scan OneDrive';$('mark').textContent=mode==='phone'?'Select filtered':'Mark extras';setScope();render();if(mode==='folder')await browse();
+ $('status-chips').hidden=mode!=='phone';$('view-title').textContent=mode==='phone'?'Your phone library':mode==='folder'?'Folder duplicates':'Free up space';$('rescan').textContent=mode==='phone'?'Continue / refresh':mode==='folder'?'Rescan folder':'Scan OneDrive';$('mark').textContent=mode==='phone'?'Select filtered':'Mark extras';setScope();render();if(mode==='folder')await browse();
 }
 function defaultFilter(id){return ['search','min','max','date-from','date-to'].includes(id)?'':id==='sort'?(s.mode==='phone'?'newest':'savings'):'all';}
 function populateFormats(){const current=$('format').value;const files=s.mode==='phone'?s.media:(report()?.groups||[]).flatMap(g=>g.files);const extensions=[...new Set(files.map(f=>f.name.includes('.')?f.name.split('.').at(-1).toLowerCase():'').filter(Boolean))].sort();$('format').replaceChildren(new Option('All formats','all'));for(const ext of extensions)$('format').append(new Option(ext.toUpperCase(),ext));$('format').value=extensions.includes(current)?current:'all';}
@@ -171,11 +178,11 @@ async function watch(){
  }}finally{s.watching=false;}
 }
 async function completed(operation,result){
- document.getElementById('review-dialog')?.close();
+ if(operation!=='compare')document.getElementById('review-dialog')?.close();
  if(operation==='scan'){const mode=result.mode;s.reports[mode]={...result.report,fresh:true};s.queues[mode].clear();message(`Fresh scan complete: ${result.fileCount} files checked.`);}
  if(operation==='login'){s.selecting=false;s.mediaMap.clear();s.phoneCards.clear();s.liveInfo={};s.cursor=0;s.streamId=0;$('upload-folder').value='';$('preserve-albums').checked=false;showDestination();s.reports={};s.media=[];s.phoneFresh=false;s.phoneSelected.clear();s.queues.all.clear();s.queues.folder.clear();message('Connected to OneDrive.');$('reopen-login').hidden=true;}
- if(operation==='compare'){await drainLive(1000);s.phoneFresh=!!result.complete;s.phoneSelected.clear();message(result.fullAccess?'':'Limited gallery access. Allow all photos for a full comparison.');}
- if(operation==='verifyPhoneDelete'){s.confirming=true;message(`${result.count} originals verified in OneDrive. Review Android’s deletion confirmation.`);try{await api('confirmPhoneDelete',{token:result.token});}catch(e){s.confirming=false;throw e;}}
+ if(operation==='compare'){await drainLive(1000);s.phoneFresh=!!result.complete;message(result.fullAccess?'':'Limited gallery access. Allow all photos for a full comparison.');}
+ if(operation==='verifyPhoneDelete'){s.confirming=true;const verified=result.verified??result.count,unconfirmed=result.unconfirmed||0;message(unconfirmed?`${verified} backed-up originals verified in OneDrive. ${unconfirmed} unconfirmed files are included because you accepted the risk. Review Android’s deletion confirmation.`:`${verified} originals verified in OneDrive. Review Android’s deletion confirmation.`);try{await api('confirmPhoneDelete',{token:result.token});}catch(e){s.confirming=false;throw e;}}
  if(operation==='delete'){
   const mode=result.mode;s.queues[mode].clear();if(result.scan)s.reports[mode]={...result.scan.report,fresh:true};else if(s.reports[mode])s.reports[mode].fresh=false;
   message(`${result.deletion.deleted?.length||0} copies recycled. ${result.scan?'The folder/view has been scanned again.':''}${result.deletion.error||''}${result.refreshError?' Refresh failed: '+result.refreshError:''}`,!!(result.deletion.error||result.refreshError));
@@ -201,20 +208,45 @@ function showUploadResults(result){
  retry.onclick=guarded(async()=>{dialog.close();await start('upload',{ids:eligible.map(o=>o.id),destination:result.destination,preserveAlbums:result.preserveAlbums,conflictBehavior:policy.value});});
 }
 function review(){
- const phone=s.mode==='phone';const files=phone?s.media.filter(f=>s.phoneSelected.has(f.id)):selectionPlans(report().groups,s.queues[s.mode]).flatMap(p=>p.remove);if(!files.length)return;
- if(phone&&removing()){if(files.length>100){message('Select at most 100 matched originals per phone-deletion batch.',true);return;}return reviewPhoneDeletion(files);}
- const dialog=node('dialog');dialog.id='review-dialog';const title=node('h2','',phone?`Upload ${files.length} originals?`:`Recycle ${files.length} copies?`);dialog.setAttribute('aria-labelledby','review-title');title.id='review-title';
- const text=node('p','',phone?`${bytes(files.reduce((n,f)=>n+f.size,0))} to ${$('upload-folder').value||'OneDrive root'}${$('preserve-albums').checked?' with phone folders such as DCIM/Camera':' directly, without phone folders'}. OneDrive is refreshed first. Already uploaded originals are skipped. Your phone files stay in place.`:'Selected files move to OneDrive’s Recycle Bin and disappear from synced devices. One copy in each group stays. Each file is checked again before deletion.');
- const ul=node('ul','review-list');for(const f of files)ul.append(node('li','selected-line',phone?($('preserve-albums').checked?(f.album||''):'')+f.name:f.path));
- const status=node('p','muted'),actions=node('div','row'),cancel=node('button','','Cancel'),confirm=node('button',phone?'primary':'danger',phone?'Upload selected originals':'Move to Recycle Bin');actions.append(cancel,confirm);dialog.append(title,text,ul,status,actions);document.body.append(dialog);dialog.showModal();cancel.onclick=()=>dialog.close();dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('cancel',e=>{if(s.busy)e.preventDefault();});
+ const files=selectionPlans(report().groups,s.queues[s.mode]).flatMap(p=>p.remove);if(!files.length)return;
+ const dialog=node('dialog');dialog.id='review-dialog';const title=node('h2','',`Recycle ${files.length} copies?`);dialog.setAttribute('aria-labelledby','review-title');title.id='review-title';
+ const text=node('p','','Selected files move to OneDrive’s Recycle Bin and disappear from synced devices. One copy in each group stays. Each file is checked again before deletion.');
+ const ul=node('ul','review-list');for(const f of files)ul.append(node('li','selected-line',f.path));
+ const status=node('p','muted'),actions=node('div','row'),cancel=node('button','','Cancel'),confirm=node('button','danger','Move to Recycle Bin');actions.append(cancel,confirm);dialog.append(title,text,ul,status,actions);document.body.append(dialog);dialog.showModal();cancel.onclick=()=>dialog.close();dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('cancel',e=>{if(s.busy)e.preventDefault();});
  confirm.onclick=guarded(async()=>{
-  confirm.disabled=true;cancel.disabled=true;status.textContent=phone?'Uploading, then refreshing the comparison…':'Rechecking and recycling… This window closes when deletion finishes.';
-  try{if(phone){dialog.close();window.scrollTo(0,0);s.phoneFresh=false;await start('upload',{ids:files.map(f=>f.id),destination:$('upload-folder').value,preserveAlbums:$('preserve-albums').checked,conflictBehavior:$('upload-conflict').value});}else{const mode=s.mode,r=report();s.deleteMode=mode;r.fresh=false;s.phoneFresh=false;await start('delete',{mode,revision:r.revision,ids:files.map(f=>f.id),folderId:r.folderId,folderPath:r.folderPath});}}catch(e){confirm.disabled=false;cancel.disabled=false;throw e;}
+  confirm.disabled=true;cancel.disabled=true;status.textContent='Rechecking and recycling… This window closes when deletion finishes.';
+  try{const mode=s.mode,r=report();s.deleteMode=mode;r.fresh=false;s.phoneFresh=false;await start('delete',{mode,revision:r.revision,ids:files.map(f=>f.id),folderId:r.folderId,folderPath:r.folderPath});}catch(e){confirm.disabled=false;cancel.disabled=false;throw e;}
+ });
+}
+function reviewPhoneUpload(){
+ const breakdown=phoneSelectionBreakdown(s.media,s.phoneSelected,s.phoneFresh),files=breakdown.uploadable,excluded=breakdown.files.length-files.length;
+ if(!files.length)throw new Error('None of the selected files are confirmed missing from OneDrive. Finish the comparison or choose files marked Missing.');
+ const dialog=node('dialog');dialog.id='review-dialog';const title=node('h2','',`Upload ${files.length} ${files.length===1?'original':'originals'}?`);dialog.setAttribute('aria-labelledby','review-title');title.id='review-title';
+ const text=node('p','',`${bytes(files.reduce((n,f)=>n+f.size,0))} to ${$('upload-folder').value||'OneDrive root'}${$('preserve-albums').checked?' with phone folders such as DCIM/Camera':' directly, without phone folders'}. OneDrive is refreshed first. Your phone files stay in place.${excluded?` ${excluded} other selected ${excluded===1?'file is':'files are'} not confirmed missing and ${excluded===1?'is':'are'} not included.`:''}`);
+ const ul=node('ul','review-list');for(const f of files)ul.append(node('li','selected-line',($('preserve-albums').checked?(f.album||''):'')+f.name));
+ const status=node('p','muted'),actions=node('div','row'),cancel=node('button','','Cancel'),confirm=node('button','primary','Upload selected originals');actions.append(cancel,confirm);dialog.append(title,text,ul,status,actions);document.body.append(dialog);dialog.showModal();cancel.onclick=()=>dialog.close();dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.addEventListener('cancel',e=>{if(s.busy)e.preventDefault();});
+ confirm.onclick=guarded(async()=>{
+  confirm.disabled=true;cancel.disabled=true;status.textContent='Uploading, then refreshing the comparison…';
+  try{dialog.close();window.scrollTo(0,0);s.phoneFresh=false;await start('upload',{ids:files.map(f=>f.id),destination:$('upload-folder').value,preserveAlbums:$('preserve-albums').checked,conflictBehavior:$('upload-conflict').value});}catch(e){confirm.disabled=false;cancel.disabled=false;throw e;}
  });
 }
 function reviewPhoneDeletion(files){
- const dialog=node('dialog'),title=node('h2','',`Delete ${files.length} backed-up ${files.length===1?'original':'originals'} from this phone?`),text=node('p','','Each selected original is rehashed and its OneDrive copy is checked again. Android then asks you to confirm deletion from the phone. OneDrive copies stay in place.'),list=node('ul','review-list'),cancel=node('button','','Cancel'),confirm=node('button','danger','Verify backups & continue'),actions=node('div','row');
- for(const file of files)list.append(node('li','',(file.album||'')+file.name));actions.append(cancel,confirm);dialog.append(title,text,list,actions);document.body.append(dialog);dialog.showModal();dialog.addEventListener('close',()=>dialog.remove(),{once:true});cancel.onclick=()=>dialog.close();confirm.onclick=guarded(async()=>{dialog.close();if(s.busy){message('Saving comparison progress before verifying selected originals…');await api('cancel');while(s.watching)await new Promise(resolve=>setTimeout(resolve,100));}s.phoneFresh=false;await start('verifyPhoneDelete',{ids:files.map(f=>f.id)});});
+ if(!files.length)return;
+ if(files.length>100){message('Android allows at most 100 phone files per deletion batch. Narrow the selection.',true);return;}
+ const backedUp=files.filter(file=>file.status==='uploaded'),unconfirmed=files.filter(file=>file.status!=='uploaded');
+ const dialog=node('dialog');dialog.id='review-dialog';const title=node('h2','',`Delete ${files.length} ${files.length===1?'file':'files'} from this phone?`);
+ const summary=node('div','selection-summary');
+ summary.append(node('p','',`${backedUp.length} backed-up ${backedUp.length===1?'file':'files'}: rehashed and verified in OneDrive before deletion.`));
+ if(unconfirmed.length)summary.append(node('p','error',`${unconfirmed.length} ${unconfirmed.length===1?'file is':'files are'} not confirmed in OneDrive and may be the only ${unconfirmed.length===1?'copy':'copies'}.`));
+ summary.append(node('p','','Android asks you to confirm deletion from the phone. OneDrive copies are never deleted by this action.'));
+ const list=node('ul','review-list'),cancel=node('button','','Cancel'),confirm=node('button','danger',unconfirmed.length?`Delete ${files.length} phone files`:'Verify backups & continue'),actions=node('div','row');
+ for(const file of files){const state=({uploaded:'Backed up',missing:'Not uploaded',unknown:'Needs review',pending:'Checking',hashing:'Checking'})[file.status]||file.status;list.append(node('li','',`${(file.album||'')+file.name} — ${state}`));}
+ actions.append(cancel,confirm);dialog.append(title,summary,list);document.body.append(dialog);
+ if(unconfirmed.length){
+  const acceptance=node('input');acceptance.type='checkbox';const risk=node('label','check-option');risk.append(acceptance,document.createTextNode(`I understand ${unconfirmed.length} selected ${unconfirmed.length===1?'file is':'files are'} not confirmed in OneDrive and may be permanently lost.`));dialog.append(risk);confirm.disabled=true;acceptance.onchange=()=>{confirm.disabled=!acceptance.checked;};
+ }
+ dialog.append(actions);dialog.showModal();dialog.addEventListener('close',()=>dialog.remove(),{once:true});cancel.onclick=()=>dialog.close();
+ confirm.onclick=guarded(async()=>{dialog.close();if(s.busy){message('Saving comparison progress before verifying selected originals…');await api('cancel');while(s.watching)await new Promise(resolve=>setTimeout(resolve,100));}s.phoneFresh=false;await start('verifyPhoneDelete',{ids:files.map(f=>f.id),allowUnconfirmed:unconfirmed.length>0});});
 }
 for(const mode of ['all','folder','phone'])$(`tab-${mode}`).onclick=guarded(()=>changeMode(mode));
 $('login').onclick=guarded(()=>start('login'));$('reopen-login').onclick=guarded(()=>api('openLogin'));$('permission').onclick=guarded(()=>api('permissions'));
@@ -225,8 +257,7 @@ $('scan-folder').onclick=guarded(async()=>{s.lastScanMode='folder';const f=curre
 $('folder-up').onclick=guarded(async()=>{s.folder.pop();await browse();});
 $('rescan').onclick=guarded(async()=>{if(s.mode==='phone'){s.phoneFresh=false;await start('compare');return;}const mode=s.mode;s.lastScanMode=mode;const r=report();if(r)r.fresh=false;const f=r?{id:r.folderId,path:r.folderPath}:currentFolder();await start('scan',{mode,folderId:mode==='folder'?f.id:'',folderPath:mode==='folder'?f.path:''});});
 $('select-mode').onclick=()=>{s.selecting=!s.selecting;render();};
-$('mark').onclick=guarded(()=>{const items=filtered();if(s.mode==='phone'){if(!s.phoneFresh&&!removing())throw new Error('Finish comparison before selecting uploads.');for(const f of items)if(selectablePhone(f,$('phone-action').value,s.phoneFresh)&&(!removing()||s.phoneSelected.size<100))s.phoneSelected.add(f.id);s.selecting=true;}else markExtras(items,s.queues[s.mode],$('keep').value);render();});
-$('phone-action').onchange=()=>{s.phoneSelected.clear();s.selecting=true;$('status-filter').value=removing()?'uploaded':'missing';$('upload-destination').hidden=removing();s.page=0;setBusy(s.busy);render();};
+$('mark').onclick=guarded(()=>{const items=filtered();if(s.mode==='phone'){for(const f of items)s.phoneSelected.add(f.id);s.selecting=true;}else markExtras(items,s.queues[s.mode],$('keep').value);render();});
 for(const button of $('status-chips').querySelectorAll('button'))button.onclick=()=>{$('status-filter').value=button.dataset.status;s.page=0;render();};
 $('clear').onclick=()=>{if(s.mode==='phone')s.phoneSelected.clear();else s.queues[s.mode].clear();render();};$('review').onclick=guarded(review);
 let filterTimer;

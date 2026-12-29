@@ -32,7 +32,9 @@ nav button svg:not(.scene){width:66px;height:34px;padding:5px 20px;border-radius
 nav button[aria-selected=true]{color:var(--blue)}
 nav button[aria-selected=true] svg{background:var(--soft)}
 #selection-dock{bottom:72px;padding:10px 16px}
-#dock-review{flex:1}
+#dock-upload,#dock-delete,#dock-review{flex:1}
+#selection-dock button{padding-inline:9px;font-size:13px}
+#dock-clear{flex:0 0 auto}
 .has-selection{padding-bottom:168px}
 .scene{width:100%;height:clamp(130px,26dvh,230px);display:block}
 #intro,.welcome{text-align:center;margin:4vh auto 12px}
@@ -60,9 +62,7 @@ nav button[aria-selected=true] svg{background:var(--soft)}
 .actions .row{gap:4px;flex-wrap:wrap}
 .actions .row:first-child{flex:1}
 #counts{font-size:13px;color:var(--sub);font-weight:500}
-#phone-action-wrap{flex:none}
-#phone-action,#mark{font-size:13px;background:transparent;color:var(--blue);padding:5px;font-weight:600;width:auto;border:0}
-#phone-action option{background:var(--paper);color:var(--ink)}
+#mark{font-size:13px;background:transparent;color:var(--blue);padding:5px;font-weight:600;width:auto;border:0}
 #select-mode[aria-pressed=true]{background:var(--cta);color:white}
 .phone-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;margin-inline:calc(3px - var(--gap))}
 .month{grid-column:1/-1;margin:16px 15px 8px;font-size:16px}
@@ -115,6 +115,8 @@ dialog button{margin-top:8px}
 .done{margin-top:16px}
 dialog .copy-body{padding:0}
 dialog>.primary{width:100%}
+.selection-summary{background:var(--bg);border-radius:16px;padding:8px 12px;margin:12px 0}
+.selection-summary p{margin:8px 0}
 .review-list{overflow:auto;max-height:32dvh;padding:0;list-style:none;font-size:14px}
 .review-list li{padding:10px 0;border-bottom:1px solid var(--line)}
 summary{cursor:pointer;padding:12px 0}

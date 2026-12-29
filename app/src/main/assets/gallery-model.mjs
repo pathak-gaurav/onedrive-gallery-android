@@ -25,6 +25,10 @@ export function mergeLiveRows(store,update,previousId){
  return {id:update.id,cursor:update.cursor,complete:!!update.complete};
 }
 export function selectablePhone(row,action,fresh){return action==='remove'?row.status==='uploaded':!!fresh&&!row.provisional&&row.status==='missing';}
+export function phoneSelectionBreakdown(items,selected,fresh){
+ const files=items.filter(file=>selected.has(file.id));
+ return {files,uploadable:files.filter(file=>selectablePhone(file,'upload',fresh)),backedUp:files.filter(file=>selectablePhone(file,'remove',fresh)),unconfirmed:files.filter(file=>!selectablePhone(file,'remove',fresh))};
+}
 export function extraCloudFilters(groups,f){
  const range=dateRange(f);const filtered=groups.filter(g=>g.files.some(i=>matchesFormat(i,f.format)&&withinDates(i,range)));
  if(f.sort==='newest'||f.sort==='oldest')filtered.sort((a,b)=>{const date=g=>Math.max(...g.files.map(mediaDate).filter(Number.isFinite),0);return f.sort==='newest'?date(b)-date(a):date(a)-date(b);});
