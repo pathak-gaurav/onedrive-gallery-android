@@ -20,8 +20,9 @@ export function filterPhone(items,f){
  });
 }
 export function mergeLiveRows(store,update,previousId){
- if(update.id!==previousId)store.clear();
+ if(update.id!==previousId)for(const row of store.values())row.version=0;
  for(const row of update.rows||[]){const old=store.get(row.id);if(!old||row.version>=old.version)store.set(row.id,row);}
+ if(update.complete&&!update.hasMore)for(const [id,row] of store)if(!row.version)store.delete(id);
  return {id:update.id,cursor:update.cursor,complete:!!update.complete};
 }
 export function selectablePhone(row,action,fresh){return action==='remove'?row.status==='uploaded':!!fresh&&!row.provisional&&row.status==='missing';}

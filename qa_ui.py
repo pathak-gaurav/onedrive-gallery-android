@@ -1,23 +1,53 @@
 """Isolated browser fixture. No OneDrive connection, credentials, uploads, or deletions."""
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-import os
 
-assets=Path(__file__).parent/'app/src/main/assets'
-MOCK=r'''
-window.Native={request(id,op,json){const body=JSON.parse(json);let value={ok:true};const elapsed=Date.now()-(window.qaStart||0),running=elapsed<18000,active=!!window.qaStart;
-const rows=[{id:'phone-a',name:'Garden.jpg',album:'DCIM/Camera/',size:4567890,modified:1793100000,taken:0,type:'image',width:4032,height:3024,status:'uploaded',matches:[{path:'Photos/Garden.jpg',webUrl:'https://onedrive.live.com/'}]},{id:'phone-b',name:'Trip.mp4',album:'Movies/',size:89123456,modified:1793000000,type:'video',width:3840,height:2160,status:running?'pending':'missing',matches:[]},{id:'phone-c',name:'Sunset.jpg',album:'DCIM/Camera/',size:5678901,modified:1792900000,type:'image',width:4032,height:3024,status:'unknown',message:'A same-size cloud file has no comparable checksum',matches:[]},{id:'phone-d',name:'City.jpg',album:'DCIM/Camera/',size:3456789,modified:1792800000,type:'image',width:4032,height:3024,status:running?'pending':'missing',matches:[]}].map((r,i)=>({...r,provisional:running,version:running?i+1:i+5}));
-const info={id:active?1:0,version:running?4:8,total:4,complete:!running,fullAccess:true,counts:{uploaded:1,missing:running?0:2,pending:running?2:0,unknown:1}};
-if(op==='status')value={signedIn:true,permissions:{full:true,originals:true},login:{status:'idle'},indexComplete:!running,scan:{phase:running?'indexing':'complete',files:active?(running?1500:45290):0,pages:running?3:91,resuming:true},comparison:info,job:active?{status:running?'running':'complete',operation:window.qaOperation||'compare',message:'Comparing while OneDrive metadata arrives…',done:1,total:4}:{status:'idle'}};
-if(op==='start'){window.qaStart=Date.now();window.qaOperation=body.operation;window.qaLastStart=body;document.getElementById('notice').textContent='Started '+body.operation+' (test fixture)';value={ok:true};}
-if(op==='comparison')value={...info,rows:rows.filter(r=>r.version>(body.since||0)),cursor:running?4:8,hasMore:false};
-if(op==='result')value=window.qaOperation==='verifyPhoneDelete'?{count:2,verified:1,unconfirmed:1,token:'qa-token'}:{...info,streamed:true};
-if(op==='folders')value={folders:body.id?[]:[{id:'photos',name:'Photos'},{id:'archive',name:'Archive'}]};
-if(op==='preview'){document.getElementById('notice').textContent='Preview requested for '+body.id+' (test fixture)';}
-if(op==='confirmPhoneDelete'){window.qaConfirmDelete=body;document.getElementById('notice').textContent='Android deletion confirmation requested (test fixture)';}
-if(op==='cancel'){window.qaStart=Date.now()-18001;}
-setTimeout(()=>window.nativeResult(id,JSON.stringify(value)),20);
+assets = Path(__file__).parent/'app/src/main/assets'
+MOCK = r'''
+(()=>{
+const cmp={rows:new Map(),version:0,id:0,complete:false};
+window.qaJob={status:'idle'};window.qaRows=1500;
+const params=new URLSearchParams(location.search);
+function counts(){const c={};for(const r of cmp.rows.values())c[r.status]=(c[r.status]||0)+1;return c;}
+function info(){return{id:cmp.id,version:cmp.version,total:cmp.rows.size,complete:cmp.complete,fullAccess:true,counts:counts()};}
+function publish(row){
+ const key=row.id,previous=cmp.rows.get(key);
+ if(previous&&row.status==='pending'&&previous.status==='pending'&&!!previous.provisional===!!row.provisional&&!row.message&&!previous.message)return;
+ const copy={...row};delete copy.hash;delete copy.hashError;
+ if(previous){copy.version=previous.version||0;if(JSON.stringify(copy)===JSON.stringify(previous))return;}
+ copy.version=++cmp.version;cmp.rows.delete(key);cmp.rows.set(key,copy);
+}
+function makeRows(n){
+ const rows=[],albums=['DCIM/Camera/','DCIM/Screenshots/','Movies/','Pictures/WhatsApp/','Download/'];
+ for(let i=0;i<n;i++){
+  const video=i%7===3,uploaded=i%5===0,unknown=!uploaded&&i%11===4;
+  rows.push({id:'content://media/external/file/'+(10000+i),name:(video?'VID':'IMG')+'_'+String(10000+i).slice(1)+(video?'.mp4':'.jpg'),album:albums[i%albums.length],size:2500000+(i%97)*100000,modified:1793000000+i*3600,taken:0,type:video?'video':'image',width:4032,height:3024,status:uploaded?'uploaded':unknown?'unknown':'missing',matches:uploaded?[{path:'OneDrive/'+i+'.jpg',webUrl:'https://onedrive.live.com/'}]:[],provisional:false});
+ }
+ return rows;
+}
+window.qaBegin=(n=window.qaRows)=>{cmp.rows.clear();cmp.version=0;cmp.id=Date.now()+Math.random();cmp.complete=false;for(const row of makeRows(n))publish({...row,status:'pending',provisional:true});};
+window.qaFinish=(ok=true)=>{
+ for(const row of [...cmp.rows.values()])publish({...row,status:(row.version%5===0)?'uploaded':(row.version%11===4?'unknown':'missing'),provisional:false});
+ cmp.complete=ok;window.qaJob={status:ok?'complete':'error',operation:'compare',message:ok?'Done':'Paused. Continue comparison to resume the saved cloud scan.'};
+};
+function updates(since){
+ const changed=[];let cursor=since,more=false;
+ for(const row of cmp.rows.values())if(row.version>since){if(changed.length>=300){more=true;break;}changed.push(row);cursor=row.version;}
+ return{...info(),rows:changed,cursor,hasMore:more};
+}
+if(params.get('rows')!=='0'){window.qaRows=Number(params.get('rows'))||1500;qaBegin(window.qaRows);qaFinish(true);window.qaJob={status:params.get('job')||'complete',operation:'compare',message:params.get('job')==='error'?'Paused. Continue comparison to resume the saved cloud scan.':'Done'};}
+window.Native={request(id,op,json){const body=JSON.parse(json);let value={ok:true};
+ if(op==='status')value={signedIn:true,permissions:{full:true,originals:true},login:{status:'idle'},indexComplete:true,scan:{phase:'complete',files:45290,pages:91,resuming:false},comparison:info(),job:window.qaJob};
+ if(op==='start'){window.qaOperation=body.operation;window.qaLastStart=body;if(body.operation==='compare'){qaBegin();window.qaJob={status:'running',operation:'compare',message:'Comparing while OneDrive metadata arrives…',done:0,total:cmp.rows.size};}else window.qaJob={status:'running',operation:body.operation,message:'Working…'};document.getElementById('notice').textContent='Started '+body.operation+' (test fixture)';value={ok:true};}
+ if(op==='comparison')value=updates(Number(body.since)||0);
+ if(op==='result')value=window.qaOperation==='verifyPhoneDelete'?{count:2,verified:1,unconfirmed:1,token:'qa-token'}:{...info(),streamed:true};
+ if(op==='folders')value={folders:body.id?[]:[{id:'photos',name:'Photos'},{id:'archive',name:'Archive'}]};
+ if(op==='preview'){document.getElementById('notice').textContent='Preview requested for '+body.id+' (test fixture)';}
+ if(op==='confirmPhoneDelete'){window.qaConfirmDelete=body;document.getElementById('notice').textContent='Android deletion confirmation requested (test fixture)';}
+ if(op==='cancel'){if(window.qaJob.operation==='compare')qaFinish(false);else window.qaJob={status:'error',operation:window.qaJob.operation,message:'Stopped'};}
+ setTimeout(()=>window.nativeResult(id,JSON.stringify(value)),5);
 }};
+})();
 '''
 class Handler(SimpleHTTPRequestHandler):
  def do_GET(self):

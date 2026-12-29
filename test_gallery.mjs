@@ -23,7 +23,29 @@ test('live batches replace provisional records and reset on a new comparison',()
  const store=new Map();mergeLiveRows(store,{id:1,cursor:1,rows:[{id:'a',version:1,status:'pending'}]},0);
  mergeLiveRows(store,{id:1,cursor:2,rows:[{id:'a',version:2,status:'uploaded'}]},1);
  mergeLiveRows(store,{id:1,cursor:1,rows:[{id:'a',version:1,status:'pending'}]},1);assert.equal(store.get('a').status,'uploaded');
- mergeLiveRows(store,{id:2,cursor:1,rows:[{id:'b',version:1,status:'pending'}]},1);assert.deepEqual([...store.keys()],['b']);
+ mergeLiveRows(store,{id:2,cursor:1,rows:[{id:'b',version:1,status:'pending'}]},1);
+ assert.equal(store.get('b').status,'pending');
+});
+test('a new comparison keeps rows visible while replacements stream, then prunes the missing',()=>{
+ const store=new Map();
+ mergeLiveRows(store,{id:1,cursor:2,rows:[{id:'a',version:1,status:'missing'},{id:'b',version:2,status:'uploaded'}],complete:true,hasMore:false},0);
+ assert.deepEqual([...store.keys()],['a','b']);
+ mergeLiveRows(store,{id:2,cursor:1,rows:[{id:'a',version:1,status:'pending'}],complete:false,hasMore:true},1);
+ assert.deepEqual([...store.keys()],['a','b'],'rows stay visible during the refresh');
+ assert.equal(store.get('a').status,'pending','republished rows update even with lower versions');
+ mergeLiveRows(store,{id:2,cursor:2,rows:[{id:'a',version:2,status:'uploaded'}],complete:true,hasMore:false},2);
+ assert.deepEqual([...store.keys()],['a'],'rows missing from a completed comparison are pruned');
+ assert.equal(store.get('a').status,'uploaded');
+});
+test('incomplete or partial streams never prune rows',()=>{
+ const store=new Map();
+ mergeLiveRows(store,{id:1,cursor:1,rows:[{id:'a',version:1,status:'missing'}],complete:true,hasMore:false},0);
+ mergeLiveRows(store,{id:2,cursor:1,rows:[],complete:false,hasMore:false},1);
+ assert.deepEqual([...store.keys()],['a'],'unfinished comparison keeps every row');
+ mergeLiveRows(store,{id:2,cursor:1,rows:[],complete:true,hasMore:true},2);
+ assert.deepEqual([...store.keys()],['a'],'a partial final batch keeps every row');
+ mergeLiveRows(store,{id:2,cursor:2,rows:[],complete:true,hasMore:false},2);
+ assert.deepEqual([...store.keys()],[],'fully streamed finished comparison prunes rows that were not republished');
 });
 test('upload and verified-removal eligibility rules',()=>{
  assert.equal(selectablePhone({status:'uploaded',provisional:true},'remove',true),true);

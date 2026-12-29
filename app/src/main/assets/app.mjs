@@ -168,13 +168,24 @@ async function poll(){
  return state;
 }
 async function watch(){
- if(s.watching)return;s.watching=true;
- try{while(true){const state=await poll(),job=state.job;s.jobOperation=job.operation;const running=job.status==='running';setBusy(running);$('activity').hidden=!running;
-  if(state.comparison?.id&&(state.comparison.id!==s.streamId||state.comparison.version>s.cursor)){const changed=await drainLive();if(changed&&s.mode==='phone')render();}
-  const scan=state.scan||{};$('scan-stats').hidden=!['scan','compare','upload','delete','verifyPhoneDelete'].includes(job.operation);$('cloud-count').textContent=(scan.files||0).toLocaleString();$('local-count').textContent=(state.comparison?.counts?.uploaded||0).toLocaleString();const scanState=scan.phase==='verifying'?(scan.repairTotal?`verifying folders · repairing checksums ${scan.repairFiles||0}/${scan.repairTotal}`:'verifying every OneDrive folder'):scan.resuming?'resuming checkpoint':scan.incremental?'checking changes':'first scan';$('page-progress').textContent=`${scan.pages||0} cloud pages · ${scanState}`;
-  if(job.deletionDone)document.getElementById('review-dialog')?.close();
-  if(running){$('activity-message').textContent=job.message;setScope();if(job.total&&scan.phase==='complete'){$('progress').max=job.total;$('progress').value=job.done;}else $('progress').removeAttribute('value');await new Promise(r=>setTimeout(r,1000));continue;}
-  const fingerprint=JSON.stringify(job);if((job.status==='complete'||job.status==='error')&&s.jobHandled!==fingerprint){s.jobHandled=fingerprint;if(job.status==='error'){document.getElementById('review-dialog')?.close();message(job.message,true);}else await completed(job.operation,await api('result'));}if(s.rewatch){s.rewatch=false;continue;}break;
+ if(s.watching)return;s.watching=true;let failures=0;
+ const behind=state=>state.comparison?.id&&(state.comparison.id!==s.streamId||state.comparison.version>s.cursor);
+ try{while(true){
+  try{
+   const state=await poll();failures=0;const job=state.job;s.jobOperation=job.operation;const running=job.status==='running';setBusy(running);$('activity').hidden=!running;
+   if(behind(state)){const changed=await drainLive();if(changed&&s.mode==='phone')render();}
+   const scan=state.scan||{};$('scan-stats').hidden=!['scan','compare','upload','delete','verifyPhoneDelete'].includes(job.operation);$('cloud-count').textContent=(scan.files||0).toLocaleString();$('local-count').textContent=(state.comparison?.counts?.uploaded||0).toLocaleString();const scanState=scan.phase==='verifying'?(scan.repairTotal?`verifying folders · repairing checksums ${scan.repairFiles||0}/${scan.repairTotal}`:'verifying every OneDrive folder'):scan.resuming?'resuming checkpoint':scan.incremental?'checking changes':'first scan';$('page-progress').textContent=`${scan.pages||0} cloud pages · ${scanState}`;
+   if(job.deletionDone)document.getElementById('review-dialog')?.close();
+   if(running){$('activity-message').textContent=job.message;setScope();if(job.total&&scan.phase==='complete'){$('progress').max=job.total;$('progress').value=job.done;}else $('progress').removeAttribute('value');await new Promise(r=>setTimeout(r,1000));continue;}
+   const fingerprint=JSON.stringify(job);
+   if((job.status==='complete'||job.status==='error')&&s.jobHandled!==fingerprint){
+    if(job.status==='error'){s.jobHandled=fingerprint;document.getElementById('review-dialog')?.close();message(job.message,true);}
+    else{await completed(job.operation,await api('result'));s.jobHandled=fingerprint;}
+   }
+   if(s.rewatch){s.rewatch=false;continue;}
+   if(behind(state)){await new Promise(r=>setTimeout(r,150));continue;}
+   break;
+  }catch(e){if(++failures>=6)throw e;await new Promise(r=>setTimeout(r,1200));}
  }}finally{s.watching=false;}
 }
 async function completed(operation,result){
