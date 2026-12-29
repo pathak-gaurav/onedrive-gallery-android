@@ -554,3 +554,65 @@ func BenchmarkLargeLibraryMatch(b *testing.B) {
 		}
 	})
 }
+
+func TestDeltaMatchesStayVisibleDuringVerification(t *testing.T) {
+	setupDelta(t)
+	publishIndexLocked(nil, false)
+	file := deltaFile("a", "root", "a.jpg", "same")
+	seen := ""
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Path, "/delta"):
+			return responseJSON(200, M{"value": []any{deltaRoot(), file}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		case strings.HasSuffix(r.URL.Path, "/children"):
+			got, _ := match(42, "same")
+			seen = str(got, "status")
+			return responseJSON(200, M{"value": []any{file}}), nil
+		}
+		return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+	})}
+	if _, err := syncDelta(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "uploaded" {
+		t.Fatalf("file already returned by delta is %q while folders are being verified", seen)
+	}
+}
+
+func TestVerificationProgressDoesNotOverwriteFileCount(t *testing.T) {
+	setupDelta(t)
+	files := []any{deltaRoot()}
+	for _, id := range []string{"a", "b", "c"} {
+		files = append(files, deltaFile(id, "root", id+".jpg", id))
+	}
+	duringFiles := -1
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case strings.Contains(r.URL.Path, "/delta"):
+			return responseJSON(200, M{"value": files, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		case strings.HasSuffix(r.URL.Path, "/children"):
+			mu.Lock()
+			duringFiles, _ = scanInfo["files"].(int)
+			mu.Unlock()
+			values := []any{}
+			for _, entry := range files[1:] {
+				values = append(values, entry)
+			}
+			return responseJSON(200, M{"value": values}), nil
+		}
+		return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+	})}
+	if _, err := syncDelta(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if duringFiles != 3 {
+		t.Fatalf("verification overwrote the indexed file count: got %d, want 3", duringFiles)
+	}
+	mu.Lock()
+	verifyFiles, _ := scanInfo["verifyFiles"].(int)
+	verifyFolders, _ := scanInfo["verifyFolders"].(int)
+	mu.Unlock()
+	if verifyFiles != 3 || verifyFolders != 1 {
+		t.Fatalf("verification progress missing from separate counters: files=%d folders=%d", verifyFiles, verifyFolders)
+	}
+}

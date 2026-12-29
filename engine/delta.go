@@ -113,8 +113,8 @@ func scanCloudNodes(ctx context.Context) (map[string]M, error) {
 			}
 		}
 		mu.Lock()
-		scanInfo["files"] = files
-		scanInfo["folders"] = folders
+		scanInfo["verifyFiles"] = files
+		scanInfo["verifyFolders"] = folders
 		scanInfo["version"] = indexVersion
 		mu.Unlock()
 		return nil
@@ -457,12 +457,21 @@ func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 			c.Delta = delta
 			c.Complete = true
 			c.Updated = time.Now().Format(time.RFC3339)
+			mu.Lock()
+			publishIndexLocked(items, false)
+			scanInfo["files"] = len(items)
+			scanInfo["pages"] = pages
+			scanInfo["version"] = indexVersion
+			scanInfo["saved"] = true
+			mu.Unlock()
 			if verify && verificationDue(c) {
 				if e := checkpoint(); e != nil {
 					return fail(fmt.Errorf("Cloud progress could not be saved: %v", e))
 				}
 				mu.Lock()
 				scanInfo["phase"] = "verifying"
+				scanInfo["verifyFiles"] = 0
+				scanInfo["verifyFolders"] = 0
 				scanInfo["repairFiles"] = 0
 				scanInfo["repairTotal"] = 0
 				mu.Unlock()

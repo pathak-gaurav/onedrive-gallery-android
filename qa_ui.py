@@ -37,7 +37,7 @@ function updates(since){
 }
 if(params.get('job')==='scanning'){
  window.qaScan={phase:'indexing',files:1200,pages:3,resuming:false,incremental:false};
- setInterval(()=>{if(window.qaScan.files<8000){window.qaScan.files+=137;window.qaScan.pages+=1;}else{window.qaScan.phase='verifying';window.qaScan.files=45290;window.qaScan.folders=(window.qaScan.folders||0)+3;}},700);
+ setInterval(()=>{if(window.qaScan.files<8000){window.qaScan.files+=137;window.qaScan.pages+=1;}else{window.qaScan.phase='verifying';window.qaScan.files=45290;window.qaScan.verifyFolders=(window.qaScan.verifyFolders||0)+3;}},700);
  window.qaRows=Number(params.get('rows'))||1500;qaBegin(window.qaRows);qaFinish(true);
  window.qaJob={status:'running',operation:'scan',message:'Reading OneDrive file checksums…'};
 }else if(params.get('rows')!=='0'){window.qaRows=Number(params.get('rows'))||1500;qaBegin(window.qaRows);qaFinish(true);window.qaJob={status:params.get('job')||'complete',operation:'compare',message:params.get('job')==='error'?'Paused. Continue comparison to resume the saved cloud scan.':'Done'};}
