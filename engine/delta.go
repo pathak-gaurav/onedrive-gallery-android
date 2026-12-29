@@ -73,7 +73,6 @@ func scanCloudNodes(ctx context.Context) (map[string]M, error) {
 	nodes := map[string]M{rootID: root}
 	files := 0
 	visiting := map[string]bool{}
-	lastPublish := time.Now()
 	var visit func(string) error
 	visit = func(id string) error {
 		if visiting[id] {
@@ -113,11 +112,7 @@ func scanCloudNodes(ctx context.Context) (map[string]M, error) {
 		}
 		mu.Lock()
 		scanInfo["files"] = files
-		if time.Since(lastPublish) >= 2*time.Second {
-			publishIndexLocked(deltaItems(nodes), false)
-			scanInfo["version"] = indexVersion
-			lastPublish = time.Now()
-		}
+		scanInfo["version"] = indexVersion
 		mu.Unlock()
 		return nil
 	}
@@ -470,16 +465,28 @@ func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 				mu.Unlock()
 				verifiedNodes, verifyErr := scanCloudNodes(ctx)
 				if verifyErr != nil {
-					return fail(fmt.Errorf("OneDrive folder verification could not finish: %v", verifyErr))
-				}
-				reconciled := make(map[string]M, len(verifiedNodes))
-				for id, node := range verifiedNodes {
-					reconciled[id] = mergeDelta(c.Nodes[id], node)
-				}
-				c.Nodes = reconciled
-				c.Verified = time.Now().Format(time.RFC3339)
-				if e := checkpoint(); e != nil {
-					return fail(fmt.Errorf("Verified cloud progress could not be saved: %v", e))
+					if canceled.Load() {
+						return fail(fmt.Errorf("OneDrive folder verification could not finish: %v", verifyErr))
+					}
+					// The delta feed is already a complete recursive enumeration, so a
+					// failed verification pass must not hold back scan completion. The
+					// unchanged Verified timestamp retries the crawl on a later scan.
+					mu.Lock()
+					scanInfo["verifyError"] = verifyErr.Error()
+					mu.Unlock()
+				} else {
+					reconciled := make(map[string]M, len(verifiedNodes))
+					for id, node := range verifiedNodes {
+						reconciled[id] = mergeDelta(c.Nodes[id], node)
+					}
+					c.Nodes = reconciled
+					c.Verified = time.Now().Format(time.RFC3339)
+					mu.Lock()
+					delete(scanInfo, "verifyError")
+					mu.Unlock()
+					if e := checkpoint(); e != nil {
+						return fail(fmt.Errorf("Verified cloud progress could not be saved: %v", e))
+					}
 				}
 			}
 			if verify {

@@ -417,6 +417,84 @@ func TestFolderScanFollowsPaginatedChildren(t *testing.T) {
 	}
 }
 
+func TestVerificationCrawlNeverEmptiesTheMatchingIndex(t *testing.T) {
+	setupDelta(t)
+	file := deltaFile("a", "root", "a.jpg", "same")
+	client = &http.Client{Transport: verificationTransport(transportFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	}), file)}
+	publishIndexLocked([]Item{{ID: "sentinel", Size: 42, Hash: "same"}}, false)
+	if _, err := scanCloudNodes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(index) != 1 || index[0].ID != "sentinel" {
+		t.Fatalf("verification crawl replaced the matching index: %+v", index)
+	}
+}
+
+func TestVerificationFailureStillCompletesScan(t *testing.T) {
+	setupDelta(t)
+	file := deltaFile("a", "root", "a.jpg", "same")
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), file}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/children") {
+			return responseJSON(500, M{"error": M{"message": "verification backend unavailable"}}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	items, err := syncDelta(context.Background(), true)
+	if err != nil {
+		t.Fatalf("scan must complete from the delta feed when verification fails: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("delta files missing after failed verification: %+v", items)
+	}
+	if got, _ := match(42, "same"); got["status"] != "uploaded" {
+		t.Fatal("delta match unavailable after failed verification")
+	}
+	if got, _ := match(99, ""); got["status"] != "missing" {
+		t.Fatalf("scan did not complete after failed verification: %+v", got)
+	}
+	mu.Lock()
+	verifyErr := scanInfo["verifyError"]
+	mu.Unlock()
+	if verifyErr == nil || verifyErr == "" {
+		t.Fatal("verification failure was not surfaced in scan info")
+	}
+	if saved := loadDelta(""); saved.Verified != "" {
+		t.Fatal("failed verification was recorded as verified")
+	}
+}
+
+func TestPausingDuringVerificationDoesNotCompleteScan(t *testing.T) {
+	setupDelta(t)
+	file := deltaFile("a", "root", "a.jpg", "same")
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), file}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/children") {
+			canceled.Store(true)
+			return responseJSON(200, M{"value": []any{}}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	if _, err := syncDelta(context.Background(), true); err == nil {
+		t.Fatal("scan completed while paused during verification")
+	}
+	if got, _ := match(99, ""); got["status"] != "pending" {
+		t.Fatalf("paused scan classified originals as missing: %+v", got)
+	}
+}
+
 func TestChangedContentCannotKeepAnOmittedOldChecksum(t *testing.T) {
 	node := deltaFile("a", "root", "photo.jpg", "old")
 	node = mergeDelta(node, M{"id": "a", "eTag": "new", "file": M{"mimeType": "image/jpeg"}})
