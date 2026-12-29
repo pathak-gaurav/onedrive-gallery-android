@@ -377,6 +377,7 @@ func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 			u = firstURL
 		}
 	}
+	startedFromSavedLink := resuming || incremental
 	c.Complete = false
 	c.Next = u
 	lastSave := time.Now()
@@ -402,7 +403,7 @@ func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 		page, e := graph(ctx, "GET", u, nil, nil)
 		if e != nil {
 			var ge *graphError
-			if errors.As(e, &ge) && ge.Status == 410 && !restarted {
+			if errors.As(e, &ge) && !restarted && (ge.Status == 410 || (startedFromSavedLink && pages == 0 && (ge.Status == 400 || ge.Status == 404))) {
 				c = &deltaCache{Drive: drive, Nodes: map[string]M{}, Next: firstURL}
 				u = firstURL
 				restarted = true

@@ -616,3 +616,40 @@ func TestVerificationProgressDoesNotOverwriteFileCount(t *testing.T) {
 		t.Fatalf("verification progress missing from separate counters: files=%d folders=%d", verifyFiles, verifyFolders)
 	}
 }
+
+func TestDeadSavedDeltaLinkRebuildsOnce(t *testing.T) {
+	setupDelta(t)
+	if err := saveDelta(&deltaCache{Drive: "", Nodes: map[string]M{"root": deltaRoot(), "old": deltaFile("old", "root", "old.jpg", "old")}, Next: graphRoot + "/dead"}); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if strings.Contains(r.URL.Path, "/dead") {
+			return responseJSON(400, M{"error": M{"message": "invalid continuation token"}}), nil
+		}
+		return responseJSON(200, M{"value": []any{deltaRoot(), deltaFile("new", "root", "new.jpg", "new")}, "@odata.deltaLink": graphRoot + "/fresh"}), nil
+	})}
+	items, err := syncDelta(context.Background(), false)
+	if err != nil {
+		t.Fatalf("saved dead link did not rebuild: %v", err)
+	}
+	if calls != 2 || len(items) != 1 || items[0].ID != "new" {
+		t.Fatalf("unexpected rebuild result: calls=%d items=%+v", calls, items)
+	}
+}
+
+func TestDeadFreshDeltaLinkDoesNotRebuildForever(t *testing.T) {
+	setupDelta(t)
+	calls := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		return responseJSON(400, M{"error": M{"message": "bad first request"}}), nil
+	})}
+	if _, err := syncDelta(context.Background(), false); err == nil {
+		t.Fatal("a fresh bad delta request was hidden by a rebuild")
+	}
+	if calls != 1 {
+		t.Fatalf("fresh bad link was retried as a rebuild loop: %d calls", calls)
+	}
+}
