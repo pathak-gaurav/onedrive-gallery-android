@@ -653,3 +653,51 @@ func TestDeadFreshDeltaLinkDoesNotRebuildForever(t *testing.T) {
 		t.Fatalf("fresh bad link was retried as a rebuild loop: %d calls", calls)
 	}
 }
+
+func TestThrottledChecksumRepairItemIsRetried(t *testing.T) {
+	setupDelta(t)
+	batches := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		batches++
+		if batches == 1 {
+			return responseJSON(200, M{"responses": []any{M{"id": "1", "status": 429, "headers": M{"Retry-After": "1"}}}}), nil
+		}
+		return responseJSON(200, M{"responses": []any{M{"id": "1", "status": 200, "body": deltaFile("a", "root", "a.jpg", "fixed")}}}), nil
+	})}
+	cache := &deltaCache{Nodes: map[string]M{"a": deltaFile("a", "root", "a.jpg", "")}}
+	if err := repairMissingHashes(context.Background(), cache); err != nil {
+		t.Fatalf("throttled checksum was not retried: %v", err)
+	}
+	if len(missingChecksumIDs(cache.Nodes)) != 0 || batches != 2 {
+		t.Fatalf("checksum still missing after %d batch(es)", batches)
+	}
+}
+
+func TestChecksumRepairContinuesAfterFailedBatch(t *testing.T) {
+	setupDelta(t)
+	nodes := map[string]M{}
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("a%02d", i)
+		nodes[id] = deltaFile(id, "root", id+".jpg", "")
+	}
+	nodes["z"] = deltaFile("z", "root", "z.jpg", "")
+	batches := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		batches++
+		if batches == 1 {
+			return responseJSON(400, M{"error": M{"message": "batch shape rejected"}}), nil
+		}
+		return responseJSON(200, M{"responses": []any{M{"id": "1", "status": 200, "body": deltaFile("z", "root", "z.jpg", "fixed")}}}), nil
+	})}
+	cache := &deltaCache{Nodes: nodes}
+	err := repairMissingHashes(context.Background(), cache)
+	if err == nil {
+		t.Fatal("failed batch was not reported")
+	}
+	if batches != 2 {
+		t.Fatalf("repair stopped after the failed batch: %d batch(es)", batches)
+	}
+	if str(child(child(cache.Nodes["z"], "file"), "hashes"), "quickXorHash") != "fixed" {
+		t.Fatalf("later checksum batch was not applied: %+v", cache.Nodes["z"])
+	}
+}

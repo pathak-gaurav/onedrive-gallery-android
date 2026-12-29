@@ -138,26 +138,82 @@ func missingChecksumIDs(nodes map[string]M) []string {
 	return ids
 }
 func batchGetItems(ctx context.Context, ids []string) ([]M, error) {
-	requests := make([]any, 0, len(ids))
 	drive := url.PathEscape(config.GetValue("phone", "drive_id"))
 	selected := url.QueryEscape("id,name,size,file,parentReference,eTag,lastModifiedDateTime,webUrl,image,video,photo")
-	for i, id := range ids {
-		requests = append(requests, M{"id": strconv.Itoa(i + 1), "method": "GET", "url": "/drives/" + drive + "/items/" + url.PathEscape(id) + "?$select=" + selected})
-	}
-	answer, err := graph(ctx, "POST", graphRoot+"/$batch", M{"requests": requests}, nil)
-	if err != nil {
-		return nil, err
-	}
+	pending := append([]string(nil), ids...)
 	items := []M{}
-	for _, v := range list(answer, "responses") {
-		response, ok := v.(map[string]any)
-		if !ok || num(response, "status") != 200 {
-			continue
+	for round := 0; round < 4 && len(pending) > 0; round++ {
+		requests := make([]any, 0, len(pending))
+		requestToItem := map[string]string{}
+		for i, id := range pending {
+			requestID := strconv.Itoa(i + 1)
+			requestToItem[requestID] = id
+			requests = append(requests, M{"id": requestID, "method": "GET", "url": "/drives/" + drive + "/items/" + url.PathEscape(id) + "?$select=" + selected})
 		}
-		body := child(response, "body")
-		if str(body, "id") != "" {
-			items = append(items, body)
+		answer, err := graph(ctx, "POST", graphRoot+"/$batch", M{"requests": requests}, nil)
+		if err != nil {
+			return items, err
 		}
+		next := []string{}
+		queued := map[string]bool{}
+		answered := map[string]bool{}
+		delay := graphBackoff(round)
+		for _, v := range list(answer, "responses") {
+			response, ok := v.(map[string]any)
+			if !ok {
+				continue
+			}
+			itemID := requestToItem[str(response, "id")]
+			if itemID == "" {
+				continue
+			}
+			answered[itemID] = true
+			status := int(num(response, "status"))
+			if status == 200 {
+				body := child(response, "body")
+				if str(body, "id") != "" {
+					items = append(items, body)
+				}
+				continue
+			}
+			if retryableGraphStatus(status) {
+				if !queued[itemID] {
+					next = append(next, itemID)
+					queued[itemID] = true
+				}
+				headers := child(response, "headers")
+				retryAfter := str(headers, "Retry-After")
+				if retryAfter == "" {
+					retryAfter = str(headers, "retry-after")
+				}
+				if seconds, _ := strconv.Atoi(retryAfter); seconds >= 1 {
+					if seconds > 60 {
+						seconds = 60
+					}
+					if d := time.Duration(seconds) * time.Second; d > delay {
+						delay = d
+					}
+				}
+			}
+		}
+		for _, id := range pending {
+			if !answered[id] && !queued[id] {
+				next = append(next, id)
+				queued[id] = true
+			}
+		}
+		pending = next
+		if len(pending) == 0 {
+			break
+		}
+		if round < 3 {
+			if err := waitForGraphRetry(ctx, delay); err != nil {
+				return items, err
+			}
+		}
+	}
+	if len(pending) > 0 {
+		return items, fmt.Errorf("%d checksum metadata requests were throttled or unavailable", len(pending))
 	}
 	return items, nil
 }
@@ -173,18 +229,14 @@ func repairMissingHashes(ctx context.Context, c *deltaCache) error {
 		}
 		end := min(start+20, len(ids))
 		items, err := batchGetItems(ctx, ids[start:end])
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
+		for _, item := range items {
+			id := str(item, "id")
+			if id != "" {
+				c.Nodes[id] = mergeDelta(c.Nodes[id], item)
 			}
-			break
-		} else {
-			for _, item := range items {
-				id := str(item, "id")
-				if id != "" {
-					c.Nodes[id] = mergeDelta(c.Nodes[id], item)
-				}
-			}
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
 		}
 		mu.Lock()
 		scanInfo["repairFiles"] = end
