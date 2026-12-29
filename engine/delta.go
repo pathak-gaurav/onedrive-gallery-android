@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -30,6 +32,7 @@ type deltaCache struct {
 	Delta    string       `json:"delta"`
 	Complete bool         `json:"complete"`
 	Updated  string       `json:"updated"`
+	Verified string       `json:"verified"`
 }
 
 var cacheDir string
@@ -37,6 +40,161 @@ var scanInfo = M{"phase": "idle", "files": 0, "pages": 0, "version": 0}
 var indexBySize = map[int64][]Item{}
 var indexVersion int64
 var activeScanCancel context.CancelFunc
+
+const verificationInterval = 30 * 24 * time.Hour
+
+func verificationDue(c *deltaCache) bool {
+	if c.Verified == "" {
+		return true
+	}
+	at, err := time.Parse(time.RFC3339, c.Verified)
+	return err != nil || time.Since(at) >= verificationInterval
+}
+func skippedScanNode(m M) bool {
+	if _, deleted := m["deleted"]; deleted {
+		return true
+	}
+	if _, remote := m["remoteItem"]; remote {
+		return true
+	}
+	special := str(child(m, "specialFolder"), "name")
+	return strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault")
+}
+func scanCloudNodes(ctx context.Context) (map[string]M, error) {
+	root, err := graph(ctx, "GET", rootURL("")+"?$select=id,name", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	rootID := str(root, "id")
+	if rootID == "" {
+		return nil, errors.New("OneDrive did not identify the root folder")
+	}
+	root["root"] = M{}
+	nodes := map[string]M{rootID: root}
+	files := 0
+	visiting := map[string]bool{}
+	lastPublish := time.Now()
+	var visit func(string) error
+	visit = func(id string) error {
+		if visiting[id] {
+			return errors.New("OneDrive returned a recursive folder reference")
+		}
+		visiting[id] = true
+		defer delete(visiting, id)
+		entries, err := children(ctx, id)
+		if err != nil {
+			return err
+		}
+		for _, m := range entries {
+			if canceled.Load() {
+				return errors.New("Scan paused; continue comparison to resume saved progress")
+			}
+			if skippedScanNode(m) {
+				continue
+			}
+			childID := str(m, "id")
+			if childID == "" {
+				return errors.New("OneDrive returned an item without an ID")
+			}
+			parent := child(m, "parentReference")
+			if str(parent, "id") == "" {
+				parent["id"] = id
+				m["parentReference"] = parent
+			}
+			nodes[childID] = m
+			if _, file := m["file"]; file {
+				files++
+			}
+			if _, folder := m["folder"]; folder {
+				if err := visit(childID); err != nil {
+					return err
+				}
+			}
+		}
+		mu.Lock()
+		scanInfo["files"] = files
+		if time.Since(lastPublish) >= 2*time.Second {
+			publishIndexLocked(deltaItems(nodes), false)
+			scanInfo["version"] = indexVersion
+			lastPublish = time.Now()
+		}
+		mu.Unlock()
+		return nil
+	}
+	if err := visit(rootID); err != nil {
+		return nil, err
+	}
+	return nodes, nil
+}
+func missingChecksumIDs(nodes map[string]M) []string {
+	ids := []string{}
+	for id, m := range nodes {
+		if _, file := m["file"]; !file || num(m, "size") <= 0 {
+			continue
+		}
+		if str(child(child(m, "file"), "hashes"), "quickXorHash") == "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+func batchGetItems(ctx context.Context, ids []string) ([]M, error) {
+	requests := make([]any, 0, len(ids))
+	drive := url.PathEscape(config.GetValue("phone", "drive_id"))
+	selected := url.QueryEscape("id,name,size,file,parentReference,eTag,lastModifiedDateTime,webUrl,image,video,photo")
+	for i, id := range ids {
+		requests = append(requests, M{"id": strconv.Itoa(i + 1), "method": "GET", "url": "/drives/" + drive + "/items/" + url.PathEscape(id) + "?$select=" + selected})
+	}
+	answer, err := graph(ctx, "POST", graphRoot+"/$batch", M{"requests": requests}, nil)
+	if err != nil {
+		return nil, err
+	}
+	items := []M{}
+	for _, v := range list(answer, "responses") {
+		response, ok := v.(map[string]any)
+		if !ok || num(response, "status") != 200 {
+			continue
+		}
+		body := child(response, "body")
+		if str(body, "id") != "" {
+			items = append(items, body)
+		}
+	}
+	return items, nil
+}
+func repairMissingHashes(ctx context.Context, c *deltaCache) error {
+	ids := missingChecksumIDs(c.Nodes)
+	if len(ids) == 0 {
+		return nil
+	}
+	var firstErr error
+	for start := 0; start < len(ids); start += 20 {
+		if canceled.Load() {
+			return errors.New("Scan paused; continue comparison to resume saved progress")
+		}
+		end := min(start+20, len(ids))
+		items, err := batchGetItems(ctx, ids[start:end])
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			break
+		} else {
+			for _, item := range items {
+				id := str(item, "id")
+				if id != "" {
+					c.Nodes[id] = mergeDelta(c.Nodes[id], item)
+				}
+			}
+		}
+		mu.Lock()
+		scanInfo["repairFiles"] = end
+		scanInfo["repairTotal"] = len(ids)
+		mu.Unlock()
+	}
+	return firstErr
+}
 
 func publishIndexLocked(items []Item, complete bool) {
 	index = items
@@ -86,6 +244,11 @@ func mergeDelta(old, change M) M {
 		copyFile := M{}
 		for k, v := range f {
 			copyFile[k] = v
+		}
+		oldHashes := child(child(old, "file"), "hashes")
+		unchanged := str(change, "eTag") != "" && str(change, "eTag") == str(old, "eTag") && num(change, "size") == num(old, "size")
+		if unchanged && str(child(copyFile, "hashes"), "quickXorHash") == "" && str(oldHashes, "quickXorHash") != "" {
+			copyFile["hashes"] = oldHashes
 		}
 		old["file"] = copyFile
 	} else if etag := str(change, "eTag"); etag != "" && etag != str(old, "eTag") {
@@ -195,7 +358,7 @@ func validateDelta(nodes map[string]M) error {
 	}
 	return nil
 }
-func syncDelta(ctx context.Context) ([]Item, error) {
+func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 	drive := config.GetValue("phone", "drive_id")
 	c := loadDelta(drive)
 	if c.Next == "" && !c.Complete {
@@ -291,16 +454,51 @@ func syncDelta(ctx context.Context) ([]Item, error) {
 		items := deltaItems(c.Nodes)
 		pages++
 		done := next == ""
-		if done {
-			if e := validateDelta(c.Nodes); e != nil {
-				return fail(e)
-			}
-		}
 		c.Next = next
 		if done {
 			c.Delta = delta
 			c.Complete = true
 			c.Updated = time.Now().Format(time.RFC3339)
+			if verify && verificationDue(c) {
+				if e := checkpoint(); e != nil {
+					return fail(fmt.Errorf("Cloud progress could not be saved: %v", e))
+				}
+				mu.Lock()
+				scanInfo["phase"] = "verifying"
+				scanInfo["repairFiles"] = 0
+				scanInfo["repairTotal"] = 0
+				mu.Unlock()
+				verifiedNodes, verifyErr := scanCloudNodes(ctx)
+				if verifyErr != nil {
+					return fail(fmt.Errorf("OneDrive folder verification could not finish: %v", verifyErr))
+				}
+				reconciled := make(map[string]M, len(verifiedNodes))
+				for id, node := range verifiedNodes {
+					reconciled[id] = mergeDelta(c.Nodes[id], node)
+				}
+				c.Nodes = reconciled
+				c.Verified = time.Now().Format(time.RFC3339)
+				if e := checkpoint(); e != nil {
+					return fail(fmt.Errorf("Verified cloud progress could not be saved: %v", e))
+				}
+			}
+			if verify {
+				repairErr := repairMissingHashes(ctx, c)
+				if canceled.Load() {
+					return fail(errors.New("Scan paused; continue comparison to resume saved progress"))
+				}
+				mu.Lock()
+				if repairErr != nil {
+					scanInfo["repairError"] = repairErr.Error()
+				} else {
+					delete(scanInfo, "repairError")
+				}
+				mu.Unlock()
+			}
+			if e := validateDelta(c.Nodes); e != nil {
+				return fail(e)
+			}
+			items = deltaItems(c.Nodes)
 		}
 		if done || time.Since(lastSave) >= 5*time.Second {
 			if e = checkpoint(); e != nil {
@@ -321,6 +519,7 @@ func syncDelta(ctx context.Context) ([]Item, error) {
 		if done {
 			scanInfo["phase"] = "complete"
 			scanInfo["updated"] = c.Updated
+			scanInfo["verified"] = c.Verified
 		}
 		mu.Unlock()
 		if done {

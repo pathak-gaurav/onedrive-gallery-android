@@ -63,6 +63,7 @@ nav button[aria-selected=true] svg{background:var(--soft)}
 #phone-action-wrap{flex:none}
 #phone-action,#mark{font-size:13px;background:transparent;color:var(--blue);padding:5px;font-weight:600;width:auto;border:0}
 #phone-action option{background:var(--paper);color:var(--ink)}
+#select-mode[aria-pressed=true]{background:var(--cta);color:white}
 .phone-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;margin-inline:calc(3px - var(--gap))}
 .month{grid-column:1/-1;margin:16px 15px 8px;font-size:16px}
 .month:first-child{margin-top:2px}
@@ -72,7 +73,7 @@ nav button[aria-selected=true] svg{background:var(--soft)}
 .phone-grid img{object-fit:cover}
 .preview.video:after{content:"▶";position:absolute;bottom:7px;right:8px;padding:5px 8px;border-radius:100%;background:#102641bf;color:white;font-size:13px}
 .pick{position:absolute;top:0;left:0;display:grid;place-items:center;width:48px;height:48px;margin:0}
-.pick:has(:disabled){display:none}
+body:not(.selecting) .phone-grid .pick,.pick:has(:disabled){display:none}
 input[type=checkbox]{width:23px;height:23px;min-height:0;margin:0;accent-color:var(--cta);flex:none}
 .pick input{border-radius:50%;appearance:none;background:#0004;border:2px solid white;box-shadow:0 1px 4px #0004}
 .pick input:checked{background:#1856cb}
@@ -98,6 +99,8 @@ input[type=checkbox]{width:23px;height:23px;min-height:0;margin:0;accent-color:v
 #folder-path{overflow-wrap:anywhere;font-size:14px}
 #folder-controls{margin-bottom:24px}
 .empty,.pages{text-align:center;justify-content:center;margin-block:28px;color:var(--sub)}
+.pages{gap:6px;flex-wrap:wrap}
+.pages button{padding-inline:11px}
 dialog{border:0;background:var(--paper);color:var(--ink);margin:auto auto 0;width:min(100%,560px);max-width:100%;max-height:90dvh;overflow:auto;overscroll-behavior:contain;border-radius:26px 26px 0 0;padding:16px 20px 24px;overflow-wrap:anywhere}
 dialog::backdrop{background:#06132d80}
 dialog:before{content:"";display:block;width:40px;height:4px;border-radius:4px;background:var(--line);margin:0 auto 18px}

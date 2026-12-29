@@ -225,7 +225,7 @@ func graph(ctx context.Context, method, u string, body any, headers M) (M, error
 		if readErr != nil {
 			return nil, readErr
 		}
-		if (method == "GET") && (resp.StatusCode == 429 || resp.StatusCode == 503) && attempt < 3 {
+		if (method == "GET" || (method == "POST" && strings.HasSuffix(u, "/$batch"))) && (resp.StatusCode == 429 || resp.StatusCode == 503) && attempt < 3 {
 			s, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
 			if s < 1 {
 				s = 2 << attempt
@@ -321,14 +321,7 @@ func scan(ctx context.Context, id, p string) ([]Item, error) {
 				return errors.New("Stopped")
 			}
 			name := str(m, "name")
-			if len(child(m, "deleted")) > 0 {
-				continue
-			}
-			if _, remote := m["remoteItem"]; remote {
-				continue
-			}
-			special := str(child(m, "specialFolder"), "name")
-			if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
+			if skippedScanNode(m) {
 				continue
 			}
 			pp := path.Join(p, name)
@@ -402,7 +395,7 @@ func doScan(ctx context.Context, m M) (any, error) {
 	var items []Item
 	var err error
 	if mode == "all" {
-		items, err = syncDelta(ctx)
+		items, err = syncDelta(ctx, true)
 	} else {
 		items, err = scan(ctx, id, p)
 	}

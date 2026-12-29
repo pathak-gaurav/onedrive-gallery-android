@@ -14,6 +14,33 @@ func deltaRoot() M { return M{"id": "root", "name": "OneDrive", "root": M{}, "fo
 func deltaFile(id, parent, name, hash string) M {
 	return M{"id": id, "name": name, "parentReference": M{"id": parent}, "size": float64(42), "file": M{"mimeType": "image/jpeg", "hashes": M{"quickXorHash": hash}}, "eTag": "etag"}
 }
+func deltaFolder(id, parent, name string) M {
+	return M{"id": id, "name": name, "parentReference": M{"id": parent}, "folder": M{}, "eTag": "etag"}
+}
+func verificationTransport(base transportFunc, entries ...M) transportFunc {
+	return transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/children") {
+			parent := "root"
+			parts := strings.Split(r.URL.Path, "/")
+			for i, part := range parts {
+				if part == "items" && i+2 < len(parts) {
+					parent = parts[i+1]
+				}
+			}
+			values := []any{}
+			for _, entry := range entries {
+				if str(child(entry, "parentReference"), "id") == parent {
+					values = append(values, entry)
+				}
+			}
+			return responseJSON(200, M{"value": values}), nil
+		}
+		return base.RoundTrip(r)
+	})
+}
 func setupDelta(t *testing.T) {
 	t.Helper()
 	previous := cacheDir
@@ -26,7 +53,8 @@ func TestLiveMatchAppearsBeforeLastCloudPage(t *testing.T) {
 	waiting := make(chan struct{})
 	release := make(chan struct{})
 	result := make(chan error, 1)
-	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+	file := deltaFile("a", "root", "a.jpg", "same")
+	base := transportFunc(func(r *http.Request) (*http.Response, error) {
 		if strings.Contains(r.URL.Path, "page2") {
 			close(waiting)
 			select {
@@ -36,8 +64,9 @@ func TestLiveMatchAppearsBeforeLastCloudPage(t *testing.T) {
 			}
 			return responseJSON(200, M{"value": []any{}, "@odata.deltaLink": graphRoot + "/changes"}), nil
 		}
-		return responseJSON(200, M{"value": []any{deltaRoot(), deltaFile("a", "root", "a.jpg", "same")}, "@odata.nextLink": graphRoot + "/page2"}), nil
-	})}
+		return responseJSON(200, M{"value": []any{deltaRoot(), file}, "@odata.nextLink": graphRoot + "/page2"}), nil
+	})
+	client = &http.Client{Transport: verificationTransport(base, file)}
 	go func() { _, e := doScan(context.Background(), M{"mode": "all"}); result <- e }()
 	select {
 	case <-waiting:
@@ -68,7 +97,7 @@ func TestInterruptedScanResumesItsSavedNextPage(t *testing.T) {
 		}
 		return responseJSON(403, M{"error": M{"message": "offline"}}), nil
 	})}
-	if _, e := syncDelta(context.Background()); e == nil {
+	if _, e := syncDelta(context.Background(), false); e == nil {
 		t.Fatal("Incomplete scan succeeded")
 	}
 	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
@@ -78,7 +107,7 @@ func TestInterruptedScanResumesItsSavedNextPage(t *testing.T) {
 		}
 		return responseJSON(200, M{"value": []any{deltaFile("b", "root", "b.jpg", "other")}, "@odata.deltaLink": graphRoot + "/changes"}), nil
 	})}
-	items, e := syncDelta(context.Background())
+	items, e := syncDelta(context.Background(), false)
 	if e != nil || len(items) != 2 || requests != 3 {
 		t.Fatalf("%v %v requests=%d", items, e, requests)
 	}
@@ -97,7 +126,7 @@ func TestDeltaRefreshReadsOnlyChangesAndResolvesRenamedFolder(t *testing.T) {
 		}
 		return responseJSON(200, M{"value": []any{M{"id": "folder", "name": "Renamed"}, M{"id": "a", "deleted": M{}}, deltaFile("b", "folder", "new.jpg", "other")}, "@odata.deltaLink": graphRoot + "/changes2"}), nil
 	})}
-	items, e := syncDelta(context.Background())
+	items, e := syncDelta(context.Background(), false)
 	if e != nil || requests != 1 || len(items) != 1 || items[0].Path != "Renamed/new.jpg" {
 		t.Fatalf("%+v %v requests=%d", items, e, requests)
 	}
@@ -116,11 +145,105 @@ func TestExpiredDeltaTokenRebuildsWithoutOldMatches(t *testing.T) {
 		}
 		return responseJSON(200, M{"value": []any{deltaRoot(), deltaFile("b", "root", "new.jpg", "new")}, "@odata.deltaLink": graphRoot + "/fresh"}), nil
 	})}
-	items, e := syncDelta(context.Background())
+	items, e := syncDelta(context.Background(), false)
 	if e != nil || requests != 2 || len(items) != 1 || items[0].ID != "b" {
 		t.Fatalf("%+v %v", items, e)
 	}
 }
+
+func TestVerifiedScanFindsFoldersDeltaMissed(t *testing.T) {
+	setupDelta(t)
+	visible := deltaFile("visible", "root", "visible.jpg", "visible-hash")
+	folder := deltaFolder("folder", "root", "Archive")
+	hidden := deltaFile("hidden", "folder", "nested.jpg", "deep-hash")
+	base := transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), visible}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})
+	client = &http.Client{Transport: verificationTransport(base, visible, folder, hidden)}
+	items, err := syncDelta(context.Background(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]string{}
+	for _, item := range items {
+		paths[item.ID] = item.Path
+	}
+	if len(items) != 2 || paths["hidden"] != "Archive/nested.jpg" || paths["visible"] != "visible.jpg" {
+		t.Fatalf("verification did not restore the complete folder tree: %+v", paths)
+	}
+	if got, _ := match(42, "deep-hash"); got["status"] != "uploaded" {
+		t.Fatal("a file missing from delta stayed invisible after verification")
+	}
+}
+
+func TestMissingDeltaChecksumsAreRepaired(t *testing.T) {
+	setupDelta(t)
+	unhashed := deltaFile("missing-hash", "root", "photo.jpg", "")
+	repaired := deltaFile("missing-hash", "root", "photo.jpg", "repaired")
+	batches := 0
+	base := transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/$batch") {
+			batches++
+			return responseJSON(200, M{"responses": []any{M{"id": "1", "status": 200, "body": repaired}}}), nil
+		}
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), unhashed}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})
+	client = &http.Client{Transport: verificationTransport(base, unhashed)}
+	if _, err := syncDelta(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if batches != 1 {
+		t.Fatalf("expected one checksum repair batch, got %d", batches)
+	}
+	if got, _ := match(42, "repaired"); got["status"] != "uploaded" {
+		t.Fatalf("repaired checksum did not match: %+v", got)
+	}
+}
+
+func TestVerificationPreservesUnchangedChecksums(t *testing.T) {
+	setupDelta(t)
+	hashed := deltaFile("same-file", "root", "photo.jpg", "known")
+	unhashed := deltaFile("same-file", "root", "photo.jpg", "")
+	base := transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), hashed}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})
+	client = &http.Client{Transport: verificationTransport(base, unhashed)}
+	if _, err := syncDelta(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := match(42, "known"); got["status"] != "uploaded" {
+		t.Fatalf("unchanged checksum was not preserved: %+v", got)
+	}
+}
+
+func TestRecentlyVerifiedScanDoesNotRecrawlEveryFolder(t *testing.T) {
+	setupDelta(t)
+	file := deltaFile("a", "root", "a.jpg", "same")
+	cache := &deltaCache{Drive: "", Nodes: map[string]M{"root": deltaRoot(), "a": file}, Complete: true, Delta: graphRoot + "/changes", Verified: time.Now().Format(time.RFC3339)}
+	if err := saveDelta(cache); err != nil {
+		t.Fatal(err)
+	}
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/children") || strings.HasSuffix(r.URL.Path, "/root") {
+			return nil, errors.New("recent verification was not reused")
+		}
+		return responseJSON(200, M{"value": []any{}, "@odata.deltaLink": graphRoot + "/changes2"}), nil
+	})}
+	items, err := syncDelta(context.Background(), true)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("%+v %v", items, err)
+	}
+}
+
 func TestChangedContentCannotKeepAnOmittedOldChecksum(t *testing.T) {
 	node := deltaFile("a", "root", "photo.jpg", "old")
 	node = mergeDelta(node, M{"id": "a", "eTag": "new", "file": M{"mimeType": "image/jpeg"}})

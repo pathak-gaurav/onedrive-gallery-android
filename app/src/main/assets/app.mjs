@@ -3,7 +3,7 @@ import {mediaDate,filterPhone,extraCloudFilters,mergeLiveRows,selectablePhone} f
 const $=id=>document.getElementById(id),pending=new Map();let seq=0;
 function api(op,body={}){return new Promise((resolve,reject)=>{const id=String(++seq);pending.set(id,{resolve,reject});if(!window.Native){pending.delete(id);reject(new Error('This screen runs inside the Android app.'));return;}window.Native.request(id,op,JSON.stringify(body));});}
 window.nativeResult=(id,json)=>{const promise=pending.get(String(id));if(!promise)return;pending.delete(String(id));try{const data=JSON.parse(json);if(data.error)promise.reject(new Error(data.error));else promise.resolve(data);}catch(e){promise.reject(e);}};
-const s={mode:'all',reports:{},queues:{all:new Map(),folder:new Map()},media:[],mediaMap:new Map(),phoneSelected:new Set(),page:0,folder:[],busy:false,signedIn:false,permissions:{},watching:false,authURL:'',jobHandled:'',filters:{},phoneFresh:false,streamId:0,cursor:0,liveInfo:{},phoneCards:new Map(),confirming:false};
+const s={mode:'all',reports:{},queues:{all:new Map(),folder:new Map()},media:[],mediaMap:new Map(),phoneSelected:new Set(),selecting:false,page:0,folder:[],busy:false,signedIn:false,permissions:{},watching:false,authURL:'',jobHandled:'',filters:{},phoneFresh:false,streamId:0,cursor:0,liveInfo:{},phoneCards:new Map(),confirming:false};
 const filterIds=['search','min','max','type','sort','status-filter','date-from','date-to','format'];
 const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
 const message=(text,error=false)=>{$('notice').textContent=text;$('notice').classList.toggle('error',error);};
@@ -38,10 +38,10 @@ $('filter-open').onclick=()=>openSheet('filters');
 $('upload-destination').onclick=()=>openSheet('destination');
 $('grant').onclick=()=>$('permission').click();
 for(const done of document.querySelectorAll('.done'))done.onclick=()=>done.closest('dialog').close();
-function detailSheet(file,body,preview){
+function detailSheet(file,body,openPreview){
  const dialog=node('dialog'),close=node('button','done','Close');
  const open=node('button','primary',file.type==='video'?'Play video':'View photo');
- open.onclick=preview.onclick;
+ open.onclick=openPreview;
  dialog.append(node('h2','',file.name),body,open,close);
  document.body.append(dialog);
  close.onclick=()=>dialog.close();
@@ -58,6 +58,10 @@ function layout(items){
  const symbol=$('intro').querySelector('svg > path:last-child');
  if(symbol)symbol.setAttribute('d',phone?'M245 143v-22m-9 9 9-9 9 9':'M235 131l7 7 14-14');
  document.body.classList.toggle('ready',ready);
+ document.body.classList.toggle('selecting',phone&&s.selecting);
+ $('select-mode').hidden=!phone||!ready;
+ $('select-mode').textContent=s.selecting?'Done':'Select';
+ $('select-mode').setAttribute('aria-pressed',String(s.selecting));
  $('status-chips').hidden=!phone||!ready;
  document.querySelector('.actions').hidden=!ready;
  document.querySelector('.section-heading').hidden=phone||folder&&!ready;
@@ -71,7 +75,7 @@ function layout(items){
 function updateSelection(){
  const phone=s.mode==='phone';let n=0;
  if(phone)n=s.phoneSelected.size;else for(const ids of s.queues[s.mode].values())n+=ids.size;
- $('review').textContent=phone?(removing()?`Remove from phone (${n})`:`Upload selected (${n})`):`Review deletion (${n})`;
+ $('review').textContent=phone?(removing()?`Delete from phone (${n})`:`Upload selected (${n})`):`Review deletion (${n})`;
  $('review').className=phone&&!removing()?'primary':'danger';$('review').disabled=(s.busy&&!canInterrupt())||s.confirming||!n||phone&&!removing()&&!s.phoneFresh||!phone&&!report()?.fresh;
  $('selection-dock').hidden=!n||s.busy&&!canInterrupt();
  document.body.classList.toggle('has-selection',!$('selection-dock').hidden);
@@ -82,15 +86,26 @@ function updateSelection(){
 }
 function copyCard(file,group,reuse){
  const phone=!group,card=node('article','copy');const selected=phone?s.phoneSelected.has(file.id):s.queues[s.mode].get(group.id)?.has(file.id);card.classList.toggle('selected',!!selected);
- const preview=reuse||node('button','preview');preview.type='button';preview.setAttribute('aria-label',`${file.type==='video'?'Play':'Preview'} ${phone?file.name:file.path}`);preview.onclick=guarded(()=>api('preview',{source:phone?'phone':'cloud',id:file.id}));
+ const showPreview=()=>api('preview',{source:phone?'phone':'cloud',id:file.id}),openPreview=guarded(showPreview);
+ const preview=reuse||node('button','preview');preview.type='button';
+ const previewLabel=()=>phone&&s.selecting?`${check.checked?'Deselect':'Select'} ${file.name}`:`${file.type==='video'?'Play':'Preview'} ${phone?file.name:file.path}`;
+ const blocked=()=>{
+  if(s.busy&&!canInterrupt())return 'Wait for the current task or pause it before changing selection.';
+  if(['pending','hashing'].includes(file.status))return 'This original is still being checked.';
+  if(removing())return file.status==='unknown'?'The OneDrive copy must be verified before deletion.':'Only backed-up originals can be deleted from this phone.';
+  if(file.status==='unknown')return 'Review this original before selecting it for upload.';
+  return 'Only originals confirmed missing from OneDrive can be selected for upload.';
+ };
+ preview.onclick=guarded(async()=>{if(phone&&s.selecting){if(check.disabled){message(blocked(),true);return;}check.click();return;}await showPreview();});
  if(!reuse){const image=node('img');image.loading='lazy';image.decoding='async';image.alt=file.name;image.src=`/thumb/${phone?'phone':'cloud'}?id=${encodeURIComponent(file.id)}`;image.addEventListener('error',()=>{image.remove();preview.append(node('span','placeholder',file.type==='video'?'▷':'▧'));},{once:true});preview.append(image);}preview.classList.toggle('video',file.type==='video');card.append(preview);
- const body=node('div','copy-body'),label=node('label');const check=node('input');check.type='checkbox';check.dataset.file=file.id;check.setAttribute('aria-label',`${phone?(removing()?'Remove from phone':'Upload'):'Delete'} ${phone?file.album+file.name:file.path}`);check.checked=!!selected;check.disabled=(s.busy&&!canInterrupt())||(phone&&!selectablePhone(file,$('phone-action').value,s.phoneFresh));
- check.onchange=()=>{if(phone){const cached=s.phoneCards.get(file.id);if(cached)cached.key=null;if(check.checked&&removing()&&s.phoneSelected.size>=100){check.checked=false;message('Up to 100 phone originals per deletion batch.',true);return;}if(check.checked)s.phoneSelected.add(file.id);else s.phoneSelected.delete(file.id);}else if(!selectFile(group,s.queues[s.mode],file.id,check.checked)){check.checked=false;message('Keep at least one copy in every group.',true);}card.classList.toggle('selected',check.checked);updateSelection();};
- label.append(check,document.createTextNode(phone?(removing()?'Remove phone copy':'Select for upload'):'Select to delete'));body.append(label);
+ const body=node('div','copy-body'),label=node('label');const check=node('input');check.type='checkbox';check.dataset.file=file.id;check.checked=!!selected;check.disabled=(s.busy&&!canInterrupt())||(phone&&!selectablePhone(file,$('phone-action').value,s.phoneFresh));
+ check.setAttribute('aria-label',`${phone?(removing()?'Delete phone copy':'Select for upload'):'Delete'} ${phone?file.album+file.name:file.path}`);preview.setAttribute('aria-label',previewLabel());
+ check.onchange=()=>{if(phone){const cached=s.phoneCards.get(file.id);if(cached)cached.key=null;if(check.checked&&removing()&&s.phoneSelected.size>=100){check.checked=false;message('Up to 100 phone originals per deletion batch.',true);return;}if(check.checked)s.phoneSelected.add(file.id);else s.phoneSelected.delete(file.id);preview.setAttribute('aria-label',previewLabel());}else if(!selectFile(group,s.queues[s.mode],file.id,check.checked)){check.checked=false;message('Keep at least one copy in every group.',true);}card.classList.toggle('selected',check.checked);updateSelection();};
+ label.append(check,document.createTextNode(phone?(removing()?'Delete phone copy':'Select for upload'):'Select to delete'));body.append(label);
  if(phone){const status={uploaded:file.provisional?'Match found · checking changes':'Already uploaded',missing:'Not uploaded',unknown:'Needs review',pending:'Checking OneDrive…',hashing:'Reading original…'}[file.status]||file.status;body.append(node('p','badge '+file.status,status));}
  body.append(node('p','path',phone?(file.album||'')+file.name:file.path));
  const dims=file.width&&file.height?`${file.width} × ${file.height} · `:'';const date=new Date(mediaDate(file));body.append(node('div','metadata',`${bytes(file.size)} · ${dims}${file.taken?'Taken':'Modified'} ${date.toLocaleString()}${file.duration?' · '+Math.round(file.duration/1000)+' sec':''}`));
- if(!phone){const openPreview=node('button','',file.type==='video'?'▶ Play video':'Open preview');openPreview.onclick=preview.onclick;body.append(openPreview);}
+ if(!phone){const open=node('button','',file.type==='video'?'▶ Play video':'Open preview');open.onclick=openPreview;body.append(open);}
  if(phone){if(file.message)body.append(node('p','metadata',file.message));for(const match of file.matches||[]){const b=node('button','',`OneDrive ↗ ${match.path}`);b.onclick=guarded(()=>api('open',{url:match.webUrl}));body.append(b);}}
  else {const open=node('button','','OneDrive ↗');open.onclick=guarded(()=>api('open',{url:file.webUrl}));const keep=node('button','','Keep this copy; mark others');keep.disabled=s.busy;keep.onclick=()=>{s.queues[s.mode].set(group.id,new Set(group.files.filter(f=>f.id!==file.id).map(f=>f.id)));render();};body.append(open,keep);}
  if(phone){
@@ -99,7 +114,7 @@ function copyCard(file,group,reuse){
   info.textContent=({uploaded:file.provisional?'Checking':'Backed up',missing:'Missing',pending:'Checking',hashing:'Checking',unknown:'Review'})[file.status]||file.status;
   info.classList.add(file.status);
   info.setAttribute('aria-label',state.textContent+'. Details for '+file.name);
-  info.onclick=()=>detailSheet(file,body,preview);
+  info.onclick=()=>detailSheet(file,body,openPreview);
   label.className='pick';label.replaceChildren(check);
   card.append(label,info);
  }else card.append(body);
@@ -109,12 +124,12 @@ function render(){
  const items=filtered(),phone=s.mode==='phone',pageSize=phone?60:12;const max=Math.max(1,Math.ceil(items.length/pageSize));s.page=Math.min(s.page,max-1);const result=$('results');result.replaceChildren();
  layout(items);if(!items.length&&(phone?s.media.length:report()))result.append(node('div','empty',phone?(s.media.length?'No local files match these filters.':'Compare your phone to see what’s already uploaded.'):(report()?'No duplicate groups found in this scan.':'Start a scan to find duplicate candidates.')));
  const visible=items.slice(s.page*pageSize,(s.page+1)*pageSize);
- if(phone){const grid=node('div','phone-grid'),next=new Map();for(const file of visible){const key=`${file.version}:${s.phoneSelected.has(file.id)}:${s.busy}:${s.phoneFresh}:${$('phone-action').value}`,old=s.phoneCards.get(file.id);const card=old?.key===key?old.card:copyCard(file,null,old?.card.querySelector('.preview'));next.set(file.id,{key,card});if(['newest','oldest'].includes($('sort').value)){
+ if(phone){const grid=node('div','phone-grid'),next=new Map();for(const file of visible){const key=`${file.version}:${s.phoneSelected.has(file.id)}:${s.busy}:${s.phoneFresh}:${$('phone-action').value}:${s.selecting}`,old=s.phoneCards.get(file.id);const card=old?.key===key?old.card:copyCard(file,null,old?.card.querySelector('.preview'));next.set(file.id,{key,card});if(['newest','oldest'].includes($('sort').value)){
  const date=new Date(mediaDate(file)),month=Number.isFinite(+date)?date.toLocaleDateString(undefined,{month:'long',year:'numeric'}):'Undated';
  if(grid.dataset.month!==month){grid.dataset.month=month;grid.append(node('h3','month',month));}
  }grid.append(card);}s.phoneCards=next;result.append(grid);$('counts').textContent=`${items.length.toLocaleString()} items`;renderChips();}
  else {for(const g of visible){const panel=node('section','group'),heading=node('div','group-heading');heading.append(node('h3','',g.files[0].name),node('span','',`${g.files.length} copies · ${bytes(g.savings)} extra`));const copies=node('div','copies');g.files.forEach(f=>copies.append(copyCard(f,g)));panel.append(heading,copies);result.append(panel);}$('counts').textContent=`${items.length} groups · ${bytes(items.reduce((sum,g)=>sum+g.savings,0))} potential recovery`;}
- $('pagination').hidden=items.length<=pageSize;$('page-count').textContent=`${s.page+1} / ${max}`;$('previous').disabled=s.page===0;$('next').disabled=s.page+1>=max;updateSelection();
+ $('pagination').hidden=items.length<=pageSize;$('page-count').textContent=`${s.page+1} / ${max}`;$('first').disabled=$('previous').disabled=s.page===0;$('next').disabled=$('last').disabled=s.page+1>=max;updateSelection();
 }
 async function browse(){const f=currentFolder();$('folder-path').textContent=f.path||'OneDrive';$('folder-up').disabled=s.busy||s.folder.length===0;$('folders').replaceChildren(node('p','muted','Loading folders…'));const data=await api('folders',{id:f.id});$('folders').replaceChildren();for(const dir of data.folders){const b=node('button','folder-item',dir.name);b.onclick=guarded(async()=>{s.folder.push({...dir,path:[f.path,dir.name].filter(Boolean).join('/')});await browse();});$('folders').append(b);}if(!data.folders.length)$('folders').append(node('p','muted','No subfolders. You can scan this folder.'));}
 async function changeMode(mode){
@@ -122,7 +137,7 @@ async function changeMode(mode){
  $('rescan').hidden=mode==='phone';
  $('view-title').hidden=mode==='phone';
  if($('filters').open)$('filters').close();
- window.scrollTo(0,0);s.page=0;populateFormats();for(const id of filterIds)if(s.filters[mode])$(id).value=s.filters[mode][id];else $(id).value=defaultFilter(id);
+ window.scrollTo(0,0);if(mode!=='phone')s.selecting=false;s.page=0;populateFormats();for(const id of filterIds)if(s.filters[mode])$(id).value=s.filters[mode][id];else $(id).value=defaultFilter(id);
  for(const m of ['all','folder','phone'])$(`tab-${m}`).setAttribute('aria-selected',String(mode===m));$('folder-controls').hidden=mode!=='folder';$('phone-controls').hidden=mode!=='phone';$('cloud-filters').hidden=mode==='phone';$('phone-filter').hidden=mode!=='phone';
  $('status-chips').hidden=mode!=='phone';$('phone-action-wrap').hidden=mode!=='phone';$('view-title').textContent=mode==='phone'?'Your phone library':mode==='folder'?'Folder duplicates':'Free up space';$('rescan').textContent=mode==='phone'?'Continue / refresh':mode==='folder'?'Rescan folder':'Scan OneDrive';$('mark').textContent=mode==='phone'?'Select filtered':'Mark extras';setScope();render();if(mode==='folder')await browse();
 }
@@ -149,7 +164,7 @@ async function watch(){
  if(s.watching)return;s.watching=true;
  try{while(true){const state=await poll(),job=state.job;s.jobOperation=job.operation;const running=job.status==='running';setBusy(running);$('activity').hidden=!running;
   if(state.comparison?.id&&(state.comparison.id!==s.streamId||state.comparison.version>s.cursor)){const changed=await drainLive();if(changed&&s.mode==='phone')render();}
-  const scan=state.scan||{};$('scan-stats').hidden=!['scan','compare','upload','delete','verifyPhoneDelete'].includes(job.operation);$('cloud-count').textContent=(scan.files||0).toLocaleString();$('local-count').textContent=(state.comparison?.counts?.uploaded||0).toLocaleString();$('page-progress').textContent=`${scan.pages||0} cloud pages · ${scan.resuming?'resuming checkpoint':scan.incremental?'checking changes':'first scan'}`;
+  const scan=state.scan||{};$('scan-stats').hidden=!['scan','compare','upload','delete','verifyPhoneDelete'].includes(job.operation);$('cloud-count').textContent=(scan.files||0).toLocaleString();$('local-count').textContent=(state.comparison?.counts?.uploaded||0).toLocaleString();const scanState=scan.phase==='verifying'?(scan.repairTotal?`verifying folders · repairing checksums ${scan.repairFiles||0}/${scan.repairTotal}`:'verifying every OneDrive folder'):scan.resuming?'resuming checkpoint':scan.incremental?'checking changes':'first scan';$('page-progress').textContent=`${scan.pages||0} cloud pages · ${scanState}`;
   if(job.deletionDone)document.getElementById('review-dialog')?.close();
   if(running){$('activity-message').textContent=job.message;setScope();if(job.total&&scan.phase==='complete'){$('progress').max=job.total;$('progress').value=job.done;}else $('progress').removeAttribute('value');await new Promise(r=>setTimeout(r,1000));continue;}
   const fingerprint=JSON.stringify(job);if((job.status==='complete'||job.status==='error')&&s.jobHandled!==fingerprint){s.jobHandled=fingerprint;if(job.status==='error'){document.getElementById('review-dialog')?.close();message(job.message,true);}else await completed(job.operation,await api('result'));}if(s.rewatch){s.rewatch=false;continue;}break;
@@ -158,7 +173,7 @@ async function watch(){
 async function completed(operation,result){
  document.getElementById('review-dialog')?.close();
  if(operation==='scan'){const mode=result.mode;s.reports[mode]={...result.report,fresh:true};s.queues[mode].clear();message(`Fresh scan complete: ${result.fileCount} files checked.`);}
- if(operation==='login'){s.mediaMap.clear();s.phoneCards.clear();s.liveInfo={};s.cursor=0;s.streamId=0;$('upload-folder').value='';$('preserve-albums').checked=false;showDestination();s.reports={};s.media=[];s.phoneFresh=false;s.phoneSelected.clear();s.queues.all.clear();s.queues.folder.clear();message('Connected to OneDrive.');$('reopen-login').hidden=true;}
+ if(operation==='login'){s.selecting=false;s.mediaMap.clear();s.phoneCards.clear();s.liveInfo={};s.cursor=0;s.streamId=0;$('upload-folder').value='';$('preserve-albums').checked=false;showDestination();s.reports={};s.media=[];s.phoneFresh=false;s.phoneSelected.clear();s.queues.all.clear();s.queues.folder.clear();message('Connected to OneDrive.');$('reopen-login').hidden=true;}
  if(operation==='compare'){await drainLive(1000);s.phoneFresh=!!result.complete;s.phoneSelected.clear();message(result.fullAccess?'':'Limited gallery access. Allow all photos for a full comparison.');}
  if(operation==='verifyPhoneDelete'){s.confirming=true;message(`${result.count} originals verified in OneDrive. Review Android’s deletion confirmation.`);try{await api('confirmPhoneDelete',{token:result.token});}catch(e){s.confirming=false;throw e;}}
  if(operation==='delete'){
@@ -198,7 +213,7 @@ function review(){
  });
 }
 function reviewPhoneDeletion(files){
- const dialog=node('dialog'),title=node('h2','',`Remove ${files.length} ${files.length===1?'original':'originals'} from this phone?`),text=node('p','','Each selected original is rehashed and its OneDrive copy is checked again. Android then asks you to confirm deletion from the phone. OneDrive copies stay in place.'),list=node('ul','review-list'),cancel=node('button','','Cancel'),confirm=node('button','danger','Verify backups & continue'),actions=node('div','row');
+ const dialog=node('dialog'),title=node('h2','',`Delete ${files.length} backed-up ${files.length===1?'original':'originals'} from this phone?`),text=node('p','','Each selected original is rehashed and its OneDrive copy is checked again. Android then asks you to confirm deletion from the phone. OneDrive copies stay in place.'),list=node('ul','review-list'),cancel=node('button','','Cancel'),confirm=node('button','danger','Verify backups & continue'),actions=node('div','row');
  for(const file of files)list.append(node('li','',(file.album||'')+file.name));actions.append(cancel,confirm);dialog.append(title,text,list,actions);document.body.append(dialog);dialog.showModal();dialog.addEventListener('close',()=>dialog.remove(),{once:true});cancel.onclick=()=>dialog.close();confirm.onclick=guarded(async()=>{dialog.close();if(s.busy){message('Saving comparison progress before verifying selected originals…');await api('cancel');while(s.watching)await new Promise(resolve=>setTimeout(resolve,100));}s.phoneFresh=false;await start('verifyPhoneDelete',{ids:files.map(f=>f.id)});});
 }
 for(const mode of ['all','folder','phone'])$(`tab-${mode}`).onclick=guarded(()=>changeMode(mode));
@@ -209,8 +224,9 @@ $('compare').onclick=guarded(async()=>{s.phoneFresh=false;await start('compare')
 $('scan-folder').onclick=guarded(async()=>{s.lastScanMode='folder';const f=currentFolder();if(s.reports.folder)s.reports.folder.fresh=false;await start('scan',{mode:'folder',folderId:f.id,folderPath:f.path});});
 $('folder-up').onclick=guarded(async()=>{s.folder.pop();await browse();});
 $('rescan').onclick=guarded(async()=>{if(s.mode==='phone'){s.phoneFresh=false;await start('compare');return;}const mode=s.mode;s.lastScanMode=mode;const r=report();if(r)r.fresh=false;const f=r?{id:r.folderId,path:r.folderPath}:currentFolder();await start('scan',{mode,folderId:mode==='folder'?f.id:'',folderPath:mode==='folder'?f.path:''});});
-$('mark').onclick=guarded(()=>{const items=filtered();if(s.mode==='phone'){if(!s.phoneFresh&&!removing())throw new Error('Finish comparison before selecting uploads.');for(const f of items)if(selectablePhone(f,$('phone-action').value,s.phoneFresh)&&(!removing()||s.phoneSelected.size<100))s.phoneSelected.add(f.id);}else markExtras(items,s.queues[s.mode],$('keep').value);render();});
-$('phone-action').onchange=()=>{s.phoneSelected.clear();$('status-filter').value=removing()?'uploaded':'missing';$('upload-destination').hidden=removing();s.page=0;setBusy(s.busy);render();};
+$('select-mode').onclick=()=>{s.selecting=!s.selecting;render();};
+$('mark').onclick=guarded(()=>{const items=filtered();if(s.mode==='phone'){if(!s.phoneFresh&&!removing())throw new Error('Finish comparison before selecting uploads.');for(const f of items)if(selectablePhone(f,$('phone-action').value,s.phoneFresh)&&(!removing()||s.phoneSelected.size<100))s.phoneSelected.add(f.id);s.selecting=true;}else markExtras(items,s.queues[s.mode],$('keep').value);render();});
+$('phone-action').onchange=()=>{s.phoneSelected.clear();s.selecting=true;$('status-filter').value=removing()?'uploaded':'missing';$('upload-destination').hidden=removing();s.page=0;setBusy(s.busy);render();};
 for(const button of $('status-chips').querySelectorAll('button'))button.onclick=()=>{$('status-filter').value=button.dataset.status;s.page=0;render();};
 $('clear').onclick=()=>{if(s.mode==='phone')s.phoneSelected.clear();else s.queues[s.mode].clear();render();};$('review').onclick=guarded(review);
 let filterTimer;
@@ -219,8 +235,9 @@ for(const id of filterIds)$(id).addEventListener('input',()=>{
  if(['search','min','max'].includes(id))filterTimer=setTimeout(guarded(render),160);
  else guarded(render)();
 });
-$('previous').onclick=()=>{s.page--;render();$('results').scrollIntoView();};$('next').onclick=()=>{s.page++;render();$('results').scrollIntoView();};$('stop').onclick=guarded(()=>api('cancel'));
+const pageCount=()=>Math.max(1,Math.ceil(filtered().length/(s.mode==='phone'?60:12))),showPage=page=>{s.page=Math.max(0,Math.min(page,pageCount()-1));render();$('results').scrollIntoView();};
+$('first').onclick=()=>showPage(0);$('previous').onclick=()=>showPage(s.page-1);$('next').onclick=()=>showPage(s.page+1);$('last').onclick=()=>showPage(pageCount()-1);$('stop').onclick=guarded(()=>api('cancel'));
 window.appBack=()=>{const d=[...document.querySelectorAll('dialog[open]')].at(-1);if(d){if(!s.busy||d.id!=='review-dialog')d.close();return;}else if(s.mode==='folder'&&s.folder.length&&!s.busy){s.folder.pop();guarded(browse)();}else if(s.mode!=='phone')guarded(()=>changeMode('phone'))();else return 'home';};
 window.appResume=guarded(async()=>{await poll();if(!s.watching)await watch();});
-window.phoneDeleteResult=guarded(async removed=>{s.confirming=false;s.phoneSelected.clear();s.phoneFresh=false;s.rewatch=true;message(removed?'Phone copies removed. Refreshing your gallery…':'Phone deletion cancelled. Refreshing the comparison…');setBusy(true);if(!s.watching)await watch();});
+window.phoneDeleteResult=guarded(async removed=>{s.confirming=false;s.phoneSelected.clear();s.selecting=false;s.phoneFresh=false;s.rewatch=true;message(removed?'Phone copies removed. Refreshing your gallery…':'Phone deletion cancelled. Refreshing the comparison…');setBusy(true);if(!s.watching)await watch();});
 guarded(async()=>{await poll();await changeMode('phone');await watch();})();
