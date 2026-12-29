@@ -72,6 +72,7 @@ func scanCloudNodes(ctx context.Context) (map[string]M, error) {
 	root["root"] = M{}
 	nodes := map[string]M{rootID: root}
 	files := 0
+	folders := 0
 	visiting := map[string]bool{}
 	var visit func(string) error
 	visit = func(id string) error {
@@ -84,6 +85,7 @@ func scanCloudNodes(ctx context.Context) (map[string]M, error) {
 		if err != nil {
 			return err
 		}
+		folders++
 		for _, m := range entries {
 			if canceled.Load() {
 				return errors.New("Scan paused; continue comparison to resume saved progress")
@@ -112,6 +114,7 @@ func scanCloudNodes(ctx context.Context) (map[string]M, error) {
 		}
 		mu.Lock()
 		scanInfo["files"] = files
+		scanInfo["folders"] = folders
 		scanInfo["version"] = indexVersion
 		mu.Unlock()
 		return nil

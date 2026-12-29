@@ -58,6 +58,9 @@ nav button[aria-selected=true] svg{background:var(--soft)}
 #status-chips button{flex:none;border-radius:18px;background:var(--paper);border:1px solid var(--line);color:var(--sub);gap:6px;padding:10px 13px;flex-direction:row-reverse;font-size:13px}
 #status-chips button[aria-pressed=true]{background:var(--soft);border-color:var(--blue);color:var(--blue)}
 #status-chips strong{font-variant-numeric:tabular-nums}
+#status-chips [data-status=uploaded]:not([aria-pressed=true]) span{color:var(--good)}
+#status-chips [data-status=missing]:not([aria-pressed=true]) span{color:var(--warn)}
+#status-chips [data-status=pending]:not([aria-pressed=true]) span{color:var(--blue)}
 .actions{justify-content:space-between;flex-wrap:wrap;gap:6px;margin:10px 0}
 .actions .row{gap:4px;flex-wrap:wrap}
 .actions .row:first-child{flex:1}
@@ -75,14 +78,14 @@ nav button[aria-selected=true] svg{background:var(--soft)}
 .pick{position:absolute;top:0;left:0;display:grid;place-items:center;width:48px;height:48px;margin:0}
 body:not(.selecting) .phone-grid .pick,.pick:has(:disabled){display:none}
 input[type=checkbox]{width:23px;height:23px;min-height:0;margin:0;accent-color:var(--cta);flex:none}
-.pick input{border-radius:50%;appearance:none;background:#0004;border:2px solid white;box-shadow:0 1px 4px #0004}
+.pick input{border-radius:50%;appearance:none;background:#000000a6;border:2px solid white;box-shadow:0 1px 5px #0008}
 .pick input:checked{background:#1856cb}
 .pick input:checked:after{content:"";display:block;width:6px;height:11px;border:solid white;border-width:0 2px 2px 0;transform:translate(6px,2px) rotate(45deg)}
 .selected{outline:3px solid var(--cta);outline-offset:-3px;z-index:1}
 .selected img{transform:scale(.9);border-radius:9px}
 .tile-info{display:flex;justify-content:space-between;width:100%;background:var(--paper);border-radius:0;padding:6px 9px;color:var(--sub);font-size:12px;min-height:44px;gap:2px}
 .tile-info:after{content:"•••";color:var(--sub);letter-spacing:1px;font-size:10px}
-.uploaded{color:var(--good)}.missing,.unknown{color:var(--warn)}
+.uploaded{color:var(--good)}.missing,.unknown{color:var(--warn)}.pending,.hashing{color:var(--blue)}
 .group{padding-block:14px;border-top:1px solid var(--line)}
 .group-heading{flex-wrap:wrap;gap:5px;margin-bottom:10px;overflow-wrap:anywhere}
 .group-heading span,.metadata{font-size:12px;color:var(--sub)}
@@ -127,7 +130,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #activity-message{flex:1}
 #stop{background:var(--paper)}
 .scan-stats{display:flex;gap:20px;margin:8px 0;font-size:12px}
-.scan-stats strong{display:block;font-size:18px}
+.scan-stats strong{display:block;font-size:18px;font-variant-numeric:tabular-nums}
 progress{width:100%;accent-color:var(--cta)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 @media(min-width:640px){.phone-grid{grid-template-columns:repeat(5,minmax(0,1fr))}.copies{grid-auto-columns:32%}dialog{margin:auto;border-radius:24px}}
@@ -140,3 +143,15 @@ dialog h2:focus{outline:none}
 #status-chips{scroll-snap-type:x proximity}
 #status-chips button{scroll-snap-align:center}
 @media(max-width:395px){body[data-mode=phone] #counts{display:none}}
+
+/* Backup status overlay on phone thumbnails: icon + color, never color alone */
+.tile-status{position:absolute;top:6px;right:6px;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;line-height:1;color:#fff;pointer-events:none;box-shadow:0 1px 4px #00000073}
+.tile-status.uploaded{background:#116547e0}
+.tile-status.missing{background:#913d08e0}
+.tile-status.unknown{background:#53657ce0}
+.tile-status.pending,.tile-status.hashing{background:#164db8d9}
+.tile-status.pending::before,.tile-status.hashing::before{content:"";width:12px;height:12px;border-radius:50%;border:2.5px solid #ffffff59;border-top-color:#fff;animation:tile-spin 1s linear infinite}
+@keyframes tile-spin{to{transform:rotate(360deg)}}
+@keyframes live-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.75)}}
+.live-dot{width:9px;height:9px;border-radius:50%;background:var(--cta);flex:none;animation:live-pulse 1.6s ease-in-out infinite}
+@media(prefers-reduced-motion:reduce){.tile-status.pending::before,.tile-status.hashing::before{animation:none;border-color:#fff}.live-dot{animation:none}}

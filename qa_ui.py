@@ -35,9 +35,14 @@ function updates(since){
  for(const row of cmp.rows.values())if(row.version>since){if(changed.length>=300){more=true;break;}changed.push(row);cursor=row.version;}
  return{...info(),rows:changed,cursor,hasMore:more};
 }
-if(params.get('rows')!=='0'){window.qaRows=Number(params.get('rows'))||1500;qaBegin(window.qaRows);qaFinish(true);window.qaJob={status:params.get('job')||'complete',operation:'compare',message:params.get('job')==='error'?'Paused. Continue comparison to resume the saved cloud scan.':'Done'};}
+if(params.get('job')==='scanning'){
+ window.qaScan={phase:'indexing',files:1200,pages:3,resuming:false,incremental:false};
+ setInterval(()=>{if(window.qaScan.files<8000){window.qaScan.files+=137;window.qaScan.pages+=1;}else{window.qaScan.phase='verifying';window.qaScan.files=45290;window.qaScan.folders=(window.qaScan.folders||0)+3;}},700);
+ window.qaRows=Number(params.get('rows'))||1500;qaBegin(window.qaRows);qaFinish(true);
+ window.qaJob={status:'running',operation:'scan',message:'Reading OneDrive file checksums…'};
+}else if(params.get('rows')!=='0'){window.qaRows=Number(params.get('rows'))||1500;qaBegin(window.qaRows);qaFinish(true);window.qaJob={status:params.get('job')||'complete',operation:'compare',message:params.get('job')==='error'?'Paused. Continue comparison to resume the saved cloud scan.':'Done'};}
 window.Native={request(id,op,json){const body=JSON.parse(json);let value={ok:true};
- if(op==='status')value={signedIn:true,permissions:{full:true,originals:true},login:{status:'idle'},indexComplete:true,scan:{phase:'complete',files:45290,pages:91,resuming:false},comparison:info(),job:window.qaJob};
+ if(op==='status')value={signedIn:true,permissions:{full:true,originals:true},login:{status:'idle'},indexComplete:true,scan:window.qaScan||{phase:'complete',files:45290,pages:91,resuming:false},comparison:info(),job:window.qaJob};
  if(op==='start'){window.qaOperation=body.operation;window.qaLastStart=body;if(body.operation==='compare'){qaBegin();window.qaJob={status:'running',operation:'compare',message:'Comparing while OneDrive metadata arrives…',done:0,total:cmp.rows.size};}else window.qaJob={status:'running',operation:body.operation,message:'Working…'};document.getElementById('notice').textContent='Started '+body.operation+' (test fixture)';value={ok:true};}
  if(op==='comparison')value=updates(Number(body.since)||0);
  if(op==='result')value=window.qaOperation==='verifyPhoneDelete'?{count:2,verified:1,unconfirmed:1,token:'qa-token'}:{...info(),streamed:true};
