@@ -195,6 +195,58 @@ func allowedGraph(u string) bool {
 	p, e := url.Parse(u)
 	return e == nil && p.Scheme == "https" && p.Host == "graph.microsoft.com" && p.User == nil && strings.HasPrefix(p.Path, "/v1.0/")
 }
+
+var graphRetries atomic.Int64
+
+func idempotentGraph(method, u string, body any) bool {
+	if method == "GET" {
+		return true
+	}
+	if method != "POST" || !strings.HasSuffix(u, "/$batch") {
+		return false
+	}
+	payload, ok := body.(M)
+	if !ok {
+		return false
+	}
+	requests := list(payload, "requests")
+	for _, v := range requests {
+		request, ok := v.(map[string]any)
+		if !ok || !strings.EqualFold(str(request, "method"), "GET") {
+			return false
+		}
+	}
+	return len(requests) > 0
+}
+func retryableGraphStatus(status int) bool {
+	return status == 429 || status == 500 || status == 502 || status == 503 || status == 504
+}
+func graphBackoff(attempt int) time.Duration {
+	delay := time.Duration(250*(1<<attempt)) * time.Millisecond
+	if delay > 2*time.Second {
+		return 2 * time.Second
+	}
+	return delay
+}
+func waitForGraphRetry(ctx context.Context, delay time.Duration) error {
+	graphRetries.Add(1)
+	mu.Lock()
+	scanInfo["retrying"] = fmt.Sprintf("Retrying OneDrive request in %d seconds", max(1, int(delay.Round(time.Second)/time.Second)))
+	mu.Unlock()
+	defer func() {
+		if graphRetries.Add(-1) == 0 {
+			mu.Lock()
+			delete(scanInfo, "retrying")
+			mu.Unlock()
+		}
+	}()
+	select {
+	case <-time.After(delay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
 func graph(ctx context.Context, method, u string, body any, headers M) (M, error) {
 	if !allowedGraph(u) {
 		return nil, errors.New("Unsupported Microsoft API URL")
@@ -207,6 +259,7 @@ func graph(ctx context.Context, method, u string, body any, headers M) (M, error
 	if body != nil {
 		data, _ = json.Marshal(body)
 	}
+	idempotent := idempotentGraph(method, u, body)
 	for attempt := 0; attempt < 4; attempt++ {
 		req, err := http.NewRequestWithContext(ctx, method, u, bytes.NewReader(data))
 		if err != nil {
@@ -218,25 +271,38 @@ func graph(ctx context.Context, method, u string, body any, headers M) (M, error
 		}
 		resp, err := c.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if idempotent && attempt < 3 {
+				if waitErr := waitForGraphRetry(ctx, graphBackoff(attempt)); waitErr != nil {
+					return nil, waitErr
+				}
+				continue
+			}
 			return nil, errors.New("Microsoft could not be reached. Check your connection and refresh before retrying")
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 		resp.Body.Close()
 		if readErr != nil {
+			if idempotent && attempt < 3 && ctx.Err() == nil {
+				if waitErr := waitForGraphRetry(ctx, graphBackoff(attempt)); waitErr != nil {
+					return nil, waitErr
+				}
+				continue
+			}
 			return nil, readErr
 		}
-		if (method == "GET" || (method == "POST" && strings.HasSuffix(u, "/$batch"))) && (resp.StatusCode == 429 || resp.StatusCode == 503) && attempt < 3 {
-			s, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-			if s < 1 {
-				s = 2 << attempt
+		if idempotent && retryableGraphStatus(resp.StatusCode) && attempt < 3 {
+			delay := graphBackoff(attempt)
+			if s, _ := strconv.Atoi(resp.Header.Get("Retry-After")); s >= 1 {
+				if s > 60 {
+					return nil, errors.New("Microsoft asked to slow down. Try again later")
+				}
+				delay = time.Duration(s) * time.Second
 			}
-			if s > 60 {
-				return nil, errors.New("Microsoft asked to slow down. Try again later")
-			}
-			select {
-			case <-time.After(time.Duration(s) * time.Second):
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			if waitErr := waitForGraphRetry(ctx, delay); waitErr != nil {
+				return nil, waitErr
 			}
 			continue
 		}

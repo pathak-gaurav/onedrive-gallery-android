@@ -297,3 +297,81 @@ func TestUploadFolderLookupIsScopedToBatch(t *testing.T) {
 		t.Fatalf("Expected one lookup per batch, got %d", calls)
 	}
 }
+
+func TestTransportErrorRetriesIdempotentGet(t *testing.T) {
+	setupDelta(t)
+	calls := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("connection reset")
+		}
+		return responseJSON(200, M{"value": []any{deltaRoot()}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+	})}
+	if _, err := syncDelta(context.Background(), false); err != nil {
+		t.Fatalf("scan aborted after %d request(s): %v", calls, err)
+	}
+	if calls != 2 {
+		t.Fatalf("idempotent scan request was not retried exactly once: %d calls", calls)
+	}
+}
+
+func TestGatewayErrorRetriesIdempotentGet(t *testing.T) {
+	setupDelta(t)
+	calls := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return responseJSON(502, M{}), nil
+		}
+		return responseJSON(200, M{"value": []any{deltaRoot()}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+	})}
+	if _, err := syncDelta(context.Background(), false); err != nil {
+		t.Fatalf("scan aborted on 502: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("502 scan request was not retried exactly once: %d calls", calls)
+	}
+}
+
+func TestReadOnlyBatchRetriesTransportError(t *testing.T) {
+	calls := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls == 1 {
+			return nil, errors.New("connection reset")
+		}
+		return responseJSON(200, M{"responses": []any{}}), nil
+	})}
+	_, err := graph(context.Background(), "POST", graphRoot+"/$batch", M{"requests": []any{M{"id": "1", "method": "GET", "url": "/me/drive"}}}, nil)
+	if err != nil {
+		t.Fatalf("read-only batch aborted after a transport error: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("read-only batch was not retried exactly once: %d calls", calls)
+	}
+}
+
+func TestUnsafeGraphMethodsAreNeverRetried(t *testing.T) {
+	for _, tt := range []struct {
+		method, u string
+		body      any
+	}{
+		{"DELETE", graphRoot + "/drives/d/items/i", nil},
+		{"POST", graphRoot + "/drives/d/root/children", M{"name": "new"}},
+		{"POST", graphRoot + "/$batch", M{"requests": []any{M{"id": "1", "method": "DELETE", "url": "/drives/d/items/i"}}}},
+	} {
+		calls := 0
+		client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			return nil, errors.New("lost response")
+		})}
+		_, err := graph(context.Background(), tt.method, tt.u, tt.body, nil)
+		if err == nil {
+			t.Fatal("transport error unexpectedly succeeded")
+		}
+		if calls != 1 {
+			t.Fatalf("%s %s was retried after an uncertain response: %d calls", tt.method, tt.u, calls)
+		}
+	}
+}
