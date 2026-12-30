@@ -1,5 +1,5 @@
 import {bytes,filterGroups,markExtras,selectFile,selectionPlans} from './model.mjs';
-import {mediaDate,filterPhone,extraCloudFilters,mergeLiveRows,selectablePhone,phoneSelectionBreakdown} from './gallery-model.mjs';
+import {mediaDate,filterPhone,extraCloudFilters,mergeLiveRows,selectablePhone,phoneSelectionBreakdown,elapsedSeconds} from './gallery-model.mjs';
 const $=id=>document.getElementById(id),pending=new Map();let seq=0;
 function api(op,body={}){return new Promise((resolve,reject)=>{const id=String(++seq);pending.set(id,{resolve,reject});if(!window.Native){pending.delete(id);reject(new Error('This screen runs inside the Android app.'));return;}window.Native.request(id,op,JSON.stringify(body));});}
 window.nativeResult=(id,json)=>{const promise=pending.get(String(id));if(!promise)return;pending.delete(String(id));try{const data=JSON.parse(json);if(data.error)promise.reject(new Error(data.error));else promise.resolve(data);}catch(e){promise.reject(e);}};
@@ -256,8 +256,8 @@ async function watch(){
    if(behind(state)){const changed=await drainLive();if(changed&&s.mode==='phone')render();}
    const scan=state.scan||{};$('scan-stats').hidden=!['scan','compare','upload','delete','verifyPhoneDelete'].includes(job.operation);$('cloud-count').textContent=(scan.files||0).toLocaleString();$('local-count').textContent=(state.comparison?.counts?.uploaded||0).toLocaleString();
    const scanDetail=scan.phase==='verifying'?(scan.repairTotal?`Repairing file checksums — ${scan.repairFiles||0} of ${scan.repairTotal}`:`Verifying every OneDrive folder — ${(scan.verifyFolders||0).toLocaleString()} checked${scan.verifyPending?`, ${scan.verifyPending.toLocaleString()} waiting`:''}`):scan.phase==='shared'?'Checking shared folders added to OneDrive':scan.phase==='rebuilding'?'The saved scan expired — rebuilding the OneDrive index':scan.phase==='complete'?'OneDrive index complete':scan.resuming?`Resuming the saved scan — ${(scan.files||0).toLocaleString()} files found so far`:scan.incremental?'Checking for OneDrive changes':`First full scan — ${(scan.files||0).toLocaleString()} files found so far`;
-   if(running&&!s.jobStarted)s.jobStarted=Date.now();if(!running)s.jobStarted=0;
-   const elapsed=s.jobStarted?Math.floor((Date.now()-s.jobStarted)/1000):0,clock=elapsed>=5?` · ${Math.floor(elapsed/60)}:${String(elapsed%60).padStart(2,'0')} elapsed`:'';
+   if(running&&!job.startedAt&&!s.jobStarted)s.jobStarted=Date.now();if(!running)s.jobStarted=0;
+   const elapsed=elapsedSeconds(Date.now(),job.startedAt||s.jobStarted),clock=elapsed>=5?` · ${Math.floor(elapsed/60)}:${String(elapsed%60).padStart(2,'0')} elapsed`:'';
    const scanState=(scan.retrying?scan.retrying+'. ':'')+scanDetail+(scan.sharedError?'. '+scan.sharedError:'');$('page-progress').textContent=scanState+clock+(running&&!scan.incremental&&scan.phase!=='complete'&&scan.phase!=='verifying'?'. You can keep browsing — matches appear as they are found.':'');
    if(job.deletionDone)document.getElementById('review-dialog')?.close();
    if(running){$('activity-message').textContent=job.message;setScope();if(scan.phase==='verifying'&&scan.repairTotal){$('progress').max=scan.repairTotal;$('progress').value=scan.repairFiles||0;}else if(job.total){$('progress').max=job.total;$('progress').value=job.done;}else $('progress').removeAttribute('value');await new Promise(r=>setTimeout(r,1000));continue;}

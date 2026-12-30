@@ -19,7 +19,7 @@ public final class WorkService extends Service {
  private long lastNotification;
  static JSONObject snapshot(){synchronized(lock){try{return new JSONObject(job.toString());}catch(Exception e){return new JSONObject();}}}
  static JSONObject output(){synchronized(lock){try{return new JSONObject(result.toString());}catch(Exception e){return new JSONObject();}}}
- static boolean reserve(String operation)throws Exception{synchronized(lock){if(reserved)return false;reserved=true;stopped=false;job=new JSONObject().put("operation",operation).put("status","running").put("message","Starting…").put("done",0).put("total",0);result=new JSONObject();return true;}}
+ static boolean reserve(String operation)throws Exception{synchronized(lock){if(reserved)return false;reserved=true;stopped=false;job=new JSONObject().put("operation",operation).put("status","running").put("message","Starting…").put("done",0).put("total",0).put("startedAt",System.currentTimeMillis());result=new JSONObject();return true;}}
  static void failedStart(){synchronized(lock){reserved=false;try{job.put("status","error").put("message","Android could not start the task. Open the app and try again.");}catch(Exception ignored){}}}
  void progress(String message,int done,int total){synchronized(lock){try{job.put("message",message).put("done",done).put("total",total);}catch(Exception ignored){}}notifyProgress(message);}
  void notifyProgress(String message){if(SystemClock.elapsedRealtime()-lastNotification<1000)return;lastNotification=SystemClock.elapsedRealtime();try{getSystemService(NotificationManager.class).notify(1,notification(message));}catch(Exception ignored){}}

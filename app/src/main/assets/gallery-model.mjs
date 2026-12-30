@@ -36,3 +36,4 @@ export function extraCloudFilters(groups,f){
  if(f.sort==='smallest')filtered.sort((a,b)=>a.size-b.size);
  return filtered;
 }
+export function elapsedSeconds(now,startedAt){return startedAt?Math.max(0,Math.floor((now-startedAt)/1000)):0;}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {filterPhone,mediaDate,extraCloudFilters,dateRange,mergeLiveRows,selectablePhone,phoneSelectionBreakdown} from './app/src/main/assets/gallery-model.mjs';
+import {filterPhone,mediaDate,extraCloudFilters,dateRange,mergeLiveRows,selectablePhone,phoneSelectionBreakdown,elapsedSeconds} from './app/src/main/assets/gallery-model.mjs';
 const f={search:'',type:'all',min:'',max:'',sort:'newest',format:'all','status-filter':'all','date-from':'','date-to':''};
 const rows=[{id:'a',name:'old.jpg',album:'DCIM/',type:'image',status:'missing',size:100,taken:new Date(2026,9,1,12).getTime(),modified:1},{id:'b',name:'new.mp4',album:'Movies/',type:'video',status:'uploaded',size:200,taken:new Date(2026,9,2,23,59).getTime(),modified:2},{id:'c',name:'same.jpg',album:'DCIM/',type:'image',status:'unknown',size:300,taken:0,modified:new Date(2026,9,3,0,0).getTime()/1000}];
 test('date search includes the full end date and prefers captured date',()=>{
@@ -47,6 +47,13 @@ test('incomplete or partial streams never prune rows',()=>{
  mergeLiveRows(store,{id:2,cursor:2,rows:[],complete:true,hasMore:false},2);
  assert.deepEqual([...store.keys()],[],'fully streamed finished comparison prunes rows that were not republished');
 });
+
+test('job elapsed time uses the service start timestamp',()=>{
+ assert.equal(elapsedSeconds(100000,40000),60);
+ assert.equal(elapsedSeconds(100000,0),0);
+ assert.equal(elapsedSeconds(100000,120000),0);
+});
+
 test('upload and verified-removal eligibility rules',()=>{
  assert.equal(selectablePhone({status:'uploaded',provisional:true},'remove',true),true);
  assert.equal(selectablePhone({status:'uploaded'},'remove',false),true);
