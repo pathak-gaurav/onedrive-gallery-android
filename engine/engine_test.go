@@ -421,6 +421,26 @@ func TestPossibleMatchRequiresSameName(t *testing.T) {
 	}
 }
 
+func TestMatchReportsSameNameCountForRedactedSizeFallback(t *testing.T) {
+	publishIndexLocked([]Item{{ID: "stripped", Name: "photo.jpg", Size: 90, Hash: "different", Width: 4000, Height: 3000}}, true)
+	result := Call("match", `{"size":100,"hash":"phone","hashType":"quickxor","name":"photo.jpg","width":4000,"height":3000}`)
+	if !strings.Contains(result, `"sameName":1`) {
+		t.Fatalf("same-name candidate count missing for redacted-size fallback: %s", result)
+	}
+}
+
+func TestSharedCloudPreviewUsesItemDrive(t *testing.T) {
+	requested := ""
+	client = &http.Client{Transport: transportFunc(func(req *http.Request) (*http.Response, error) {
+		requested = req.URL.Path
+		return responseJSON(200, M{"id": "shared-item", "name": "clip.mp4", "file": M{"mimeType": "video/mp4"}, "@microsoft.graph.downloadUrl": "https://tenant.sharepoint.com/download", "webUrl": "https://tenant.sharepoint.com/view"}), nil
+	})}
+	result := Call("preview", `{"id":"shared-item","driveId":"shared-drive"}`)
+	if requested != "/v1.0/drives/shared-drive/items/shared-item" || !strings.Contains(result, "clip.mp4") {
+		t.Fatalf("shared preview used %s and returned %s", requested, result)
+	}
+}
+
 func TestHashOperationCanComputeSha1(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "original")
 	if err != nil {
@@ -434,7 +454,7 @@ func TestHashOperationCanComputeSha1(t *testing.T) {
 	}
 	defer f.Close()
 	result := Call("hash", fmt.Sprintf(`{"fd":%d,"algorithm":"sha1"}`, duplicateTestFD(t, f)))
-	if !strings.Contains(result, "a9993e364706816aba3e25717850c26c9cd0d89d") {
+	if !strings.Contains(result, "a9993e364706816aba3e25717850c26c9cd0d89d") || !strings.Contains(result, `"size":3`) {
 		t.Fatalf("SHA-1 hash operation returned %s", result)
 	}
 }
@@ -477,6 +497,47 @@ func TestSharedShortcutsAreNotUploadDestinations(t *testing.T) {
 	result := Call("folders", `{}`)
 	if strings.Contains(result, "Family Photos") || !strings.Contains(result, "Camera backup") {
 		t.Fatalf("shared shortcut upload destination filtering failed: %s", result)
+	}
+}
+
+func TestMergeDeltaPreservesSHA1OnUnchangedContent(t *testing.T) {
+	old := M{"id": "sha", "eTag": "same", "size": float64(10), "file": M{"hashes": M{"sha1Hash": "abc123"}}}
+	change := M{"id": "sha", "eTag": "same", "size": float64(10), "file": M{"mimeType": "image/jpeg"}}
+	merged := mergeDelta(old, change)
+	if got := str(child(child(merged, "file"), "hashes"), "sha1Hash"); got != "abc123" {
+		t.Fatalf("unchanged SHA-1 checksum was dropped: %#v", merged)
+	}
+}
+
+func TestMergeDeltaUnionsChecksumAlgorithmsOnUnchangedContent(t *testing.T) {
+	old := M{"id": "sha", "eTag": "same", "size": float64(10), "file": M{"hashes": M{"sha1Hash": "abc123"}}}
+	change := M{"id": "sha", "eTag": "same", "size": float64(10), "file": M{"hashes": M{"quickXorHash": "qx"}}}
+	hashes := child(child(mergeDelta(old, change), "file"), "hashes")
+	if str(hashes, "quickXorHash") != "qx" || str(hashes, "sha1Hash") != "abc123" {
+		t.Fatalf("checksum algorithms were not unioned: %#v", hashes)
+	}
+}
+
+func TestMissingChecksumsSkipDeletedVaultAndSharedShortcutPlaceholders(t *testing.T) {
+	nodes := map[string]M{
+		"deleted": {"size": float64(1), "file": M{}, "deleted": M{}},
+		"vault":   {"size": float64(1), "file": M{}, "specialFolder": M{"name": "vault"}},
+		"shared":  {"size": float64(1), "file": M{}, "remoteItem": M{"id": "target"}},
+		"normal":  {"size": float64(1), "file": M{}},
+	}
+	requests := missingChecksumIDs(nodes)
+	if len(requests) != 1 || requests[0].Key != "normal" {
+		t.Fatalf("checksum repair selected ineligible items: %#v", requests)
+	}
+}
+
+func TestValidateDeltaIgnoresDisabledSharedNodes(t *testing.T) {
+	nodes := map[string]M{"sharedfile": {"id": "file", "name": "shared.jpg", "cacheDrive": "shared-drive", "file": M{}, "parentReference": M{"id": "missing-parent"}}}
+	if err := validateDelta(nodes, map[string]orphanRecord{}, false); err != nil {
+		t.Fatalf("disabled shared data blocked the personal scan: %v", err)
+	}
+	if err := validateDelta(nodes, map[string]orphanRecord{}, true); err == nil {
+		t.Fatal("enabled shared data with a missing parent validated")
 	}
 }
 

@@ -186,7 +186,7 @@ func (v *verificationCrawl) saveCheckpointLocked() error {
 	return saveDelta(&cacheCopy)
 }
 func (v *verificationCrawl) checkpointLocked(force bool) {
-	if !force && time.Since(v.lastSave) < 2*time.Second {
+	if !force && time.Since(v.lastSave) < 10*time.Second {
 		return
 	}
 	if err := v.saveCheckpointLocked(); err != nil && v.fatal == nil {
@@ -551,6 +551,15 @@ func missingChecksumIDs(nodes map[string]M) []checksumRequest {
 		if _, file := m["file"]; !file || num(m, "size") <= 0 {
 			continue
 		}
+		if _, deleted := m["deleted"]; deleted {
+			continue
+		}
+		if vaultNode(m) {
+			continue
+		}
+		if _, remote := m["remoteItem"]; remote {
+			continue
+		}
 		hashes := child(child(m, "file"), "hashes")
 		if str(hashes, "quickXorHash") == "" && str(hashes, "sha1Hash") == "" {
 			id := str(m, "cacheId")
@@ -743,8 +752,20 @@ func mergeDelta(old, change M) M {
 		}
 		oldHashes := child(child(old, "file"), "hashes")
 		unchanged := str(change, "eTag") != "" && str(change, "eTag") == str(old, "eTag") && num(change, "size") == num(old, "size")
-		if unchanged && str(child(copyFile, "hashes"), "quickXorHash") == "" && str(oldHashes, "quickXorHash") != "" {
-			copyFile["hashes"] = oldHashes
+		if unchanged {
+			newHashes := child(copyFile, "hashes")
+			mergedHashes := M{}
+			for k, v := range newHashes {
+				mergedHashes[k] = v
+			}
+			for _, algorithm := range []string{"quickXorHash", "sha1Hash"} {
+				if str(mergedHashes, algorithm) == "" && str(oldHashes, algorithm) != "" {
+					mergedHashes[algorithm] = oldHashes[algorithm]
+				}
+			}
+			if len(mergedHashes) > 0 {
+				copyFile["hashes"] = mergedHashes
+			}
 		}
 		old["file"] = copyFile
 	} else if etag := str(change, "eTag"); etag != "" && etag != str(old, "eTag") {
@@ -1050,9 +1071,12 @@ func missingParentInChain(nodes map[string]M, id string) (string, bool) {
 		cursor = parent
 	}
 }
-func unresolvedDeltaParent(nodes map[string]M, skip map[string]bool) (string, string) {
+func unresolvedDeltaParent(nodes map[string]M, skip map[string]bool, includeShared bool) (string, string) {
 	ids := make([]string, 0, len(nodes))
 	for id, m := range nodes {
+		if !includeShared && str(m, "cacheDrive") != "" {
+			continue
+		}
 		if _, file := m["file"]; file {
 			ids = append(ids, id)
 		}
@@ -1075,7 +1099,7 @@ func orphanReason(err error) string {
 	}
 	return "Parent folder could not be read"
 }
-func repairDeltaParents(ctx context.Context, c *deltaCache) error {
+func repairDeltaParents(ctx context.Context, c *deltaCache, includeShared bool) error {
 	if c.Orphans == nil {
 		c.Orphans = map[string]orphanRecord{}
 	}
@@ -1088,7 +1112,7 @@ func repairDeltaParents(ctx context.Context, c *deltaCache) error {
 	skip := map[string]bool{}
 	failed := map[string]error{}
 	for steps := 0; steps < 2*len(c.Nodes)+20; steps++ {
-		fileID, parentID := unresolvedDeltaParent(c.Nodes, skip)
+		fileID, parentID := unresolvedDeltaParent(c.Nodes, skip, includeShared)
 		if fileID == "" {
 			return nil
 		}
@@ -1119,9 +1143,12 @@ func repairDeltaParents(ctx context.Context, c *deltaCache) error {
 	}
 	return errors.New("OneDrive returned too many unresolved parent folders")
 }
-func validateDelta(nodes map[string]M, orphans map[string]orphanRecord) error {
+func validateDelta(nodes map[string]M, orphans map[string]orphanRecord, includeShared bool) error {
 	for id, m := range nodes {
 		if _, file := m["file"]; !file {
+			continue
+		}
+		if !includeShared && str(m, "cacheDrive") != "" {
 			continue
 		}
 		if _, orphan := orphans[id]; orphan {
@@ -1208,7 +1235,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 		if e != nil {
 			var ge *graphError
 			if errors.As(e, &ge) && !restarted && (ge.Status == 410 || (startedFromSavedLink && pages == 0 && (ge.Status == 400 || ge.Status == 404))) {
-				c = &deltaCache{Drive: drive, Nodes: map[string]M{}, Next: firstURL}
+				c = &deltaCache{Drive: drive, Nodes: map[string]M{}, Next: firstURL, IncludeShared: includeShared}
 				u = firstURL
 				restarted = true
 				mu.Lock()
@@ -1271,7 +1298,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 			mu.Unlock()
 			verifiedShared := false
 			nonfatalErrors := []string{}
-			verifyNeeded := verificationDue(c) || (includeShared && c.SharedVerified == "")
+			verifyNeeded := c.Verification != nil || verificationDue(c) || (includeShared && c.SharedVerified == "")
 			if verify && verifyNeeded {
 				if e := checkpoint(); e != nil {
 					return fail(fmt.Errorf("Cloud progress could not be saved: %v", e))
@@ -1347,10 +1374,10 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 				}
 				mu.Unlock()
 			}
-			if e := repairDeltaParents(ctx, c); e != nil {
+			if e := repairDeltaParents(ctx, c, includeShared); e != nil {
 				return fail(e)
 			}
-			if e := validateDelta(c.Nodes, c.Orphans); e != nil {
+			if e := validateDelta(c.Nodes, c.Orphans, includeShared); e != nil {
 				return fail(e)
 			}
 			if len(nonfatalErrors) == 0 {

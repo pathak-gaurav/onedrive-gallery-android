@@ -580,7 +580,7 @@ func matchPhoneFacts(size int64, hash, algorithm, name string, taken int64, widt
 			unknown = true
 		}
 	}
-	result := M{"sameSize": sameSize}
+	result := M{"sameSize": sameSize, "sameName": len(indexByName[strings.ToLower(name)])}
 	if len(candidates) > 0 {
 		result["status"] = "uploaded"
 		result["matches"] = candidates
@@ -715,29 +715,32 @@ func explainMatch(m M) (M, error) {
 	return M{"scanComplete": complete, "sameSize": len(sameSizeItems), "sameSizeCandidates": sameSize, "sameName": sameNameTotal, "sameNameFiles": sameName}, nil
 }
 func hashFD(fd int64) (string, error) {
-	return hashFDAlgorithm(fd, "quickxor")
+	h, _, err := hashFDAlgorithm(fd, "quickxor")
+	return h, err
 }
-func hashFDAlgorithm(fd int64, algorithm string) (string, error) {
+func hashFDAlgorithm(fd int64, algorithm string) (string, int64, error) {
 	f := os.NewFile(uintptr(fd), "phone-original")
 	if f == nil {
-		return "", errors.New("Cannot open phone file")
+		return "", 0, errors.New("Cannot open phone file")
 	}
 	defer f.Close()
 	if algorithm == "" || algorithm == "quickxor" {
 		h := quickxorhash.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return "", err
+		size, err := io.Copy(h, f)
+		if err != nil {
+			return "", size, err
 		}
-		return base64.StdEncoding.EncodeToString(h.Sum(nil)), nil
+		return base64.StdEncoding.EncodeToString(h.Sum(nil)), size, nil
 	}
 	if algorithm == "sha1" {
 		h := sha1.New()
-		if _, err := io.Copy(h, f); err != nil {
-			return "", err
+		size, err := io.Copy(h, f)
+		if err != nil {
+			return "", size, err
 		}
-		return hex.EncodeToString(h.Sum(nil)), nil
+		return hex.EncodeToString(h.Sum(nil)), size, nil
 	}
-	return "", errors.New("Unsupported checksum algorithm")
+	return "", 0, errors.New("Unsupported checksum algorithm")
 }
 func same(a, b Item) bool {
 	return a.ID == b.ID && a.Size == b.Size && hashKey(a) != "" && hashKey(a) == hashKey(b) && a.ETag == b.ETag && a.ETag != ""
@@ -841,8 +844,8 @@ func trustedMedia(u string) bool {
 	}
 	return false
 }
-func thumbnail(ctx context.Context, id string) (any, error) {
-	m, e := graph(ctx, "GET", itemURL(id)+"/thumbnails", nil, nil)
+func thumbnail(ctx context.Context, drive, id string) (any, error) {
+	m, e := graph(ctx, "GET", driveItemURL(drive, id)+"/thumbnails", nil, nil)
 	if e != nil {
 		return nil, e
 	}
@@ -1169,7 +1172,7 @@ func Call(operation, body string) (result string) {
 		}
 	case "preview":
 		var metadata M
-		metadata, err = graph(ctx, "GET", itemURL(str(m, "id")), nil, nil)
+		metadata, err = graph(ctx, "GET", driveItemURL(str(m, "driveId"), str(m, "id")), nil, nil)
 		if err == nil {
 			i := toItem(metadata, "")
 			u := str(metadata, "@microsoft.graph.downloadUrl")
@@ -1183,12 +1186,13 @@ func Call(operation, body string) (result string) {
 		}
 	case "hash":
 		var h string
-		h, err = hashFDAlgorithm(num(m, "fd"), str(m, "algorithm"))
-		value = M{"hash": h}
+		var size int64
+		h, size, err = hashFDAlgorithm(num(m, "fd"), str(m, "algorithm"))
+		value = M{"hash": h, "size": size}
 	case "delete":
 		value, err = deleteCopies(ctx, m)
 	case "thumbnail":
-		value, err = thumbnail(ctx, str(m, "id"))
+		value, err = thumbnail(ctx, str(m, "driveId"), str(m, "id"))
 	case "metadata":
 		value, err = graph(ctx, "GET", itemURL(str(m, "id")), nil, nil)
 	case "upload":
