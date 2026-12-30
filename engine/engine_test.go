@@ -426,3 +426,31 @@ func TestPhoneDeletionVerificationUsesMatchingSha1Algorithm(t *testing.T) {
 		t.Fatal("SHA-1 was accepted as a QuickXor hash")
 	}
 }
+
+func TestPhoneDeletionVerificationUsesSharedItemDrive(t *testing.T) {
+	publishIndexLocked([]Item{{ID: "shared-file", DriveID: "shared-drive", Shared: true, Size: 42, Hash: "same", ETag: "e"}}, true)
+	requested := ""
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		requested = r.URL.Path
+		return responseJSON(200, M{"id": "shared-file", "size": 42, "file": M{"hashes": M{"quickXorHash": "same"}}}), nil
+	})}
+	if !strings.Contains(Call("verifyMatch", `{"size":42,"hash":"same"}`), `"verified":true`) {
+		t.Fatal("fresh shared cloud original could not be verified")
+	}
+	if !strings.Contains(requested, "/drives/shared-drive/items/shared-file") {
+		t.Fatalf("verification used the personal drive for a shared item: %s", requested)
+	}
+}
+
+func TestSharedShortcutsAreNotUploadDestinations(t *testing.T) {
+	client = &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return responseJSON(200, M{"value": []any{
+			M{"id": "normal", "name": "Camera backup", "folder": M{}},
+			sharedShortcutFixture(),
+		}}), nil
+	})}
+	result := Call("folders", `{}`)
+	if strings.Contains(result, "Family Photos") || !strings.Contains(result, "Camera backup") {
+		t.Fatalf("shared shortcut upload destination filtering failed: %s", result)
+	}
+}

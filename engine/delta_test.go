@@ -783,3 +783,137 @@ func TestOrphanFlagClearsWhenParentArrivesInLaterDelta(t *testing.T) {
 		t.Fatalf("resolved orphan still cannot match: %+v", got)
 	}
 }
+
+func sharedShortcutFixture() M {
+	return M{"id": "shortcut", "name": "Family Photos", "parentReference": M{"id": "root"}, "folder": M{}, "remoteItem": M{"id": "remote-root", "parentReference": M{"driveId": "shared-drive"}, "folder": M{}}, "eTag": "etag"}
+}
+func sharedScanTransport(t *testing.T, remoteRequests *[]string) http.RoundTripper {
+	t.Helper()
+	shortcut := sharedShortcutFixture()
+	personalFile := deltaFile("personal-copy", "root", "personal.jpg", "shared-hash")
+	sharedFile := deltaFile("shared-file", "remote-root", "shared.jpg", "shared-hash")
+	return transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), shortcut, personalFile}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/drives/shared-drive/items/remote-root/children") {
+			*remoteRequests = append(*remoteRequests, r.URL.Path)
+			return responseJSON(200, M{"value": []any{sharedFile}}), nil
+		}
+		if strings.Contains(r.URL.Path, "/children") {
+			return responseJSON(200, M{"value": []any{shortcut, personalFile}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})
+}
+
+func TestSharedFolderContentsAreMatchOnlyWhenEnabled(t *testing.T) {
+	setupDelta(t)
+	remoteRequests := []string{}
+	client = &http.Client{Transport: sharedScanTransport(t, &remoteRequests)}
+	result, err := doScan(context.Background(), M{"mode": "all", "includeShared": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remoteRequests) == 0 {
+		t.Fatal("shared folder was not enumerated")
+	}
+	got, _ := match(42, "shared-hash")
+	var sharedMatch *Item
+	if matches, ok := got["matches"].([]Item); ok {
+		for i, item := range matches {
+			if item.ID == "shared-file" {
+				sharedMatch = &matches[i]
+			}
+		}
+	}
+	if sharedMatch == nil {
+		t.Fatalf("shared exact original did not match: %+v", got)
+	}
+	if !sharedMatch.Shared || sharedMatch.DriveID != "shared-drive" || sharedMatch.Path != "Family Photos/shared.jpg" {
+		t.Fatalf("shared match lost its drive or location: %+v", sharedMatch)
+	}
+	report := result.(M)["report"].(report)
+	if len(report.Groups) != 0 {
+		t.Fatalf("shared files were offered for duplicate deletion: %+v", report.Groups)
+	}
+}
+
+func TestSharedFolderContentsStaySkippedByDefault(t *testing.T) {
+	setupDelta(t)
+	remoteRequests := []string{}
+	client = &http.Client{Transport: sharedScanTransport(t, &remoteRequests)}
+	_, err := doScan(context.Background(), M{"mode": "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remoteRequests) != 0 {
+		t.Fatalf("shared folder was enumerated without the setting: %v", remoteRequests)
+	}
+	got, _ := match(42, "shared-hash")
+	if matches, ok := got["matches"].([]Item); ok {
+		for _, item := range matches {
+			if item.ID == "shared-file" {
+				t.Fatal("shared file matched while the setting was off")
+			}
+		}
+	}
+}
+
+func TestSharedFolderRefreshesWithoutFullVerification(t *testing.T) {
+	setupDelta(t)
+	shortcut := sharedShortcutFixture()
+	sharedFiles := []M{deltaFile("shared-file", "remote-root", "shared.jpg", "shared-hash")}
+	remoteRequests, personalCrawls := 0, 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), shortcut}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/changes") {
+			return responseJSON(200, M{"value": []any{}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/drives/shared-drive/items/remote-root/children") {
+			remoteRequests++
+			values := []any{}
+			for _, file := range sharedFiles {
+				values = append(values, file)
+			}
+			return responseJSON(200, M{"value": values}), nil
+		}
+		if strings.Contains(r.URL.Path, "/children") {
+			personalCrawls++
+			return responseJSON(200, M{"value": []any{shortcut}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	if _, err := doScan(context.Background(), M{"mode": "all", "includeShared": true}); err != nil {
+		t.Fatal(err)
+	}
+	remoteRequests, personalCrawls = 0, 0
+	sharedFiles = append(sharedFiles, deltaFile("new-shared-file", "remote-root", "new.jpg", "new-hash"))
+	if _, err := doScan(context.Background(), M{"mode": "all", "includeShared": true}); err != nil {
+		t.Fatal(err)
+	}
+	if remoteRequests == 0 {
+		t.Fatal("shared folder was not refreshed on the incremental scan")
+	}
+	if personalCrawls != 0 {
+		t.Fatalf("shared refresh reran the full personal verification crawl %d times", personalCrawls)
+	}
+	got, _ := match(42, "new-hash")
+	matched := false
+	if matches, ok := got["matches"].([]Item); ok {
+		for _, item := range matches {
+			matched = matched || item.ID == "new-shared-file"
+		}
+	}
+	if !matched {
+		t.Fatalf("new shared file was not visible after incremental refresh: %+v", got)
+	}
+}

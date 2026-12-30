@@ -50,6 +50,8 @@ type Item struct {
 	Height     int    `json:"height"`
 	Duration   int64  `json:"duration"`
 	Unresolved bool   `json:"unresolved,omitempty"`
+	DriveID    string `json:"driveId,omitempty"`
+	Shared     bool   `json:"shared,omitempty"`
 }
 type Group struct {
 	ID       string `json:"id"`
@@ -327,14 +329,29 @@ func graph(ctx context.Context, method, u string, body any, headers M) (M, error
 	}
 	return nil, errors.New("Microsoft is busy. Try again later")
 }
+func driveItemURL(drive, id string) string {
+	if drive == "" {
+		drive = config.GetValue("phone", "drive_id")
+	}
+	return graphRoot + "/drives/" + url.PathEscape(drive) + "/items/" + url.PathEscape(id)
+}
 func itemURL(id string) string {
-	return graphRoot + "/drives/" + url.PathEscape(config.GetValue("phone", "drive_id")) + "/items/" + url.PathEscape(id)
+	return driveItemURL("", id)
 }
 func rootURL(id string) string {
 	if id == "" {
 		return graphRoot + "/drives/" + url.PathEscape(config.GetValue("phone", "drive_id")) + "/root"
 	}
 	return itemURL(id)
+}
+func driveRootURL(drive, id string) string {
+	if id == "" {
+		if drive == "" {
+			drive = config.GetValue("phone", "drive_id")
+		}
+		return graphRoot + "/drives/" + url.PathEscape(drive) + "/root"
+	}
+	return driveItemURL(drive, id)
 }
 func toItem(m M, p string) Item {
 	f := child(m, "file")
@@ -354,10 +371,13 @@ func toItem(m M, p string) Item {
 	if w == 0 {
 		w, hh = num(video, "width"), num(video, "height")
 	}
-	return Item{ID: str(m, "id"), Name: str(m, "name"), Size: num(m, "size"), Path: p, Modified: str(m, "lastModifiedDateTime"), Taken: str(child(m, "photo"), "takenDateTime"), Hash: str(h, "quickXorHash"), SHA1: strings.ToLower(str(h, "sha1Hash")), ETag: str(m, "eTag"), WebURL: str(m, "webUrl"), Type: typ, Width: int(w), Height: int(hh), Duration: num(video, "duration")}
+	return Item{ID: str(m, "id"), Name: str(m, "name"), Size: num(m, "size"), Path: p, Modified: str(m, "lastModifiedDateTime"), Taken: str(child(m, "photo"), "takenDateTime"), Hash: str(h, "quickXorHash"), SHA1: strings.ToLower(str(h, "sha1Hash")), ETag: str(m, "eTag"), WebURL: str(m, "webUrl"), Type: typ, Width: int(w), Height: int(hh), Duration: num(video, "duration"), DriveID: str(m, "cacheDrive"), Shared: str(m, "cacheDrive") != ""}
 }
 func children(ctx context.Context, id string) ([]M, error) {
-	u := rootURL(id) + "/children?$top=200"
+	return childrenInDrive(ctx, "", id)
+}
+func childrenInDrive(ctx context.Context, drive, id string) ([]M, error) {
+	u := driveRootURL(drive, id) + "/children?$top=200"
 	all := []M{}
 	for u != "" {
 		if canceled.Load() {
@@ -376,11 +396,19 @@ func children(ctx context.Context, id string) ([]M, error) {
 	}
 	return all, nil
 }
-func scan(ctx context.Context, id, p string) ([]Item, error) {
+func scan(ctx context.Context, id, p string, includeSharedOption ...bool) ([]Item, error) {
+	includeShared := len(includeSharedOption) > 0 && includeSharedOption[0]
 	items := []Item{}
-	var visit func(string, string) error
-	visit = func(id, p string) error {
-		entries, e := children(ctx, id)
+	visiting := map[string]bool{}
+	var visit func(drive, id, p string, shared bool) error
+	visit = func(drive, id, p string, shared bool) error {
+		visitKey := drive + cacheKeySeparator + id
+		if visiting[visitKey] {
+			return errors.New("OneDrive returned a recursive folder reference")
+		}
+		visiting[visitKey] = true
+		defer delete(visiting, visitKey)
+		entries, e := childrenInDrive(ctx, drive, id)
 		if e != nil {
 			return e
 		}
@@ -389,25 +417,55 @@ func scan(ctx context.Context, id, p string) ([]Item, error) {
 				return errors.New("Stopped")
 			}
 			name := str(m, "name")
-			if skippedScanNode(m) {
+			if _, deleted := m["deleted"]; deleted {
+				continue
+			}
+			special := str(child(m, "specialFolder"), "name")
+			if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
 				continue
 			}
 			pp := path.Join(p, name)
+			remoteDrive, remoteID, isRemote := remoteReference(m)
+			if isRemote {
+				if !includeShared {
+					continue
+				}
+				if remoteDrive == "" || remoteID == "" {
+					continue
+				}
+				if _, folder := m["folder"]; !folder {
+					if _, remoteFolder := child(m, "remoteItem")["folder"]; !remoteFolder {
+						continue
+					}
+				}
+				if err := visit(remoteDrive, remoteID, pp, true); err != nil {
+					if scanHalted(err) {
+						return err
+					}
+				}
+				continue
+			}
+			itemID := str(m, "id")
 			if _, folder := m["folder"]; folder {
-				if e = visit(str(m, "id"), pp); e != nil {
+				if e = visit(drive, itemID, pp, shared); e != nil {
 					return e
 				}
 			} else if _, file := m["file"]; file {
+				if shared {
+					m["cacheDrive"] = drive
+					m["cacheId"] = itemID
+				}
 				items = append(items, toItem(m, pp))
 			}
 		}
 		return nil
 	}
-	if err := visit(id, p); err != nil {
+	if err := visit("", id, p, false); err != nil {
 		return nil, err
 	}
 	return items, nil
 }
+
 func hashKey(i Item) string {
 	if i.Hash != "" {
 		return fmt.Sprintf("qx:%d:%s", i.Size, i.Hash)
@@ -420,6 +478,9 @@ func hashKey(i Item) string {
 func groupItems(items []Item) []Group {
 	by := map[string][]Item{}
 	for _, i := range items {
+		if i.Shared {
+			continue
+		}
 		if k := hashKey(i); k != "" {
 			by[k] = append(by[k], i)
 		}
@@ -462,10 +523,11 @@ func doScan(ctx context.Context, m M) (any, error) {
 	}
 	var items []Item
 	var err error
+	includeShared, _ := m["includeShared"].(bool)
 	if mode == "all" {
-		items, err = syncDelta(ctx, true)
+		items, err = syncDelta(ctx, true, includeShared)
 	} else {
-		items, err = scan(ctx, id, p)
+		items, err = scan(ctx, id, p, includeShared)
 	}
 	if err != nil {
 		return nil, err
@@ -931,6 +993,9 @@ func Call(operation, body string) (result string) {
 		entries, err = children(ctx, str(m, "id"))
 		folders := []M{}
 		for _, e := range entries {
+			if _, shared := e["remoteItem"]; shared {
+				continue
+			}
 			if _, ok := e["folder"]; ok {
 				folders = append(folders, M{"id": e["id"], "name": e["name"]})
 			}
@@ -965,11 +1030,13 @@ func Call(operation, body string) (result string) {
 		valid := false
 		if files, ok := matched["matches"].([]Item); ok {
 			for _, file := range files {
-				fresh, e := graph(ctx, "GET", itemURL(file.ID), nil, nil)
+				fresh, e := graph(ctx, "GET", driveItemURL(file.DriveID, file.ID), nil, nil)
 				if e != nil {
 					continue
 				}
 				i := toItem(fresh, file.Path)
+				i.DriveID = file.DriveID
+				i.Shared = file.Shared
 				algorithm := str(m, "hashType")
 				if algorithm == "" {
 					algorithm = "quickxor"

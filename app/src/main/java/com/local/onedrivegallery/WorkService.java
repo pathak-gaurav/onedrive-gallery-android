@@ -23,6 +23,8 @@ public final class WorkService extends Service {
  static void failedStart(){synchronized(lock){reserved=false;try{job.put("status","error").put("message","Android could not start the task. Open the app and try again.");}catch(Exception ignored){}}}
  void progress(String message,int done,int total){synchronized(lock){try{job.put("message",message).put("done",done).put("total",total);}catch(Exception ignored){}}notifyProgress(message);}
  void notifyProgress(String message){if(SystemClock.elapsedRealtime()-lastNotification<1000)return;lastNotification=SystemClock.elapsedRealtime();try{getSystemService(NotificationManager.class).notify(1,notification(message));}catch(Exception ignored){}}
+ private boolean includeShared(){return getSharedPreferences("gallery-settings",MODE_PRIVATE).getBoolean("includeShared",false);}
+ private JSONObject scanBody(JSONObject body)throws Exception{return body.put("includeShared",includeShared());}
  Notification notification(String message){
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   return new Notification.Builder(this,"work").setContentTitle("OneDrive Gallery").setContentText(message).setSmallIcon(android.R.drawable.ic_menu_gallery).setContentIntent(open).setOngoing(true).build();
@@ -38,14 +40,14 @@ public final class WorkService extends Service {
     switch(operation){
      case "login":
       Engine.call("login");while(true){if(stopped)throw new Exception("Sign-in stopped");JSONObject s=Engine.call("status").getJSONObject("login");if(s.optString("status").equals("error"))throw new Exception(s.optString("error"));if(s.optString("status").equals("complete"))break;progress("Finish Microsoft sign-in in your browser",0,0);Thread.sleep(1000);}value=new JSONObject().put("signedIn",true);break;
-     case "scan":progress("Reading OneDrive file checksums…",0,0);value=Engine.call("scan",body);break;
+     case "scan":progress("Reading OneDrive file checksums…",0,0);value=Engine.call("scan",scanBody(body));break;
      case "compare":value=compare(true);break;
      case "verifyPhoneDelete":value=verifyPhoneDelete(body);break;
      case "delete":
       progress("Rechecking and recycling selected copies…",0,0);JSONObject removed=Engine.raw("delete",body);
       synchronized(lock){job.put("deletionDone",true);}
       progress("Refreshing this OneDrive view…",0,0);Engine.call("resetCancel");value=new JSONObject().put("deletion",removed).put("mode",body.getString("mode"));
-      try{value.put("scan",Engine.call("scan",body));}catch(Exception e){value.put("refreshError",e.getMessage());}break;
+      try{value.put("scan",Engine.call("scan",scanBody(body)));}catch(Exception e){value.put("refreshError",e.getMessage());}break;
      case "upload":value=upload(body);break;
      default:throw new Exception("Unknown operation");
     }
@@ -56,7 +58,7 @@ public final class WorkService extends Service {
  }
  JSONObject compare(boolean refresh)throws Exception{
   progress("Reading local photos and videos…",0,0);JSONArray rows=Gallery.media(this);boolean full=Gallery.full(this);LiveComparison.begin(rows,full);
-  Engine.call("invalidateIndex");ExecutorService cloudWorker=Executors.newSingleThreadExecutor();java.util.concurrent.Future<JSONObject> cloud=cloudWorker.submit(()->Engine.call("scan",new JSONObject().put("mode","all")));long seen=-1;
+  Engine.call("invalidateIndex");ExecutorService cloudWorker=Executors.newSingleThreadExecutor();java.util.concurrent.Future<JSONObject> cloud=cloudWorker.submit(()->Engine.call("scan",scanBody(new JSONObject().put("mode","all"))));long seen=-1;
   try{
    while(true){
     if(stopped){Engine.call("cancel");throw new Exception("Paused. Continue comparison to resume the saved cloud scan.");}
