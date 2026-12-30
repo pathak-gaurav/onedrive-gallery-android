@@ -1079,7 +1079,7 @@ func TestVerificationFailureKeepsConcurrentFolderQueued(t *testing.T) {
 		}
 		if strings.Contains(r.URL.Path, "/items/folder-a/children") {
 			<-releaseA
-			return responseJSON(200, M{"value": []any{}}), nil
+			return responseJSON(400, M{"error": M{"message": "concurrent folder unavailable"}}), nil
 		}
 		if strings.Contains(r.URL.Path, "/items/folder-b/children") {
 			close(releaseA)
@@ -1100,5 +1100,33 @@ func TestVerificationFailureKeepsConcurrentFolderQueued(t *testing.T) {
 	}
 	if !queued["folder-a"] || !queued["folder-b"] {
 		t.Fatalf("concurrent verification failure lost pending folders: %+v", saved.Verification.Pending)
+	}
+}
+
+func TestScanReportTopFoldersAndErrorSanitization(t *testing.T) {
+	setupDelta(t)
+	shared := sharedShortcutFixture()
+	vault := M{"id": "vault", "name": "Personal Vault", "parentReference": M{"id": "root"}, "folder": M{}, "specialFolder": M{"name": "vault"}}
+	folder := deltaFolder("camera", "root", "Camera")
+	file := deltaFile("inside", "camera", "inside.jpg", "hash")
+	cache := &deltaCache{
+		Drive:     "drive",
+		Complete:  true,
+		Nodes:     map[string]M{"root": deltaRoot(), "camera": folder, "inside": file, "vault": vault, "shared": shared},
+		Orphans:   map[string]orphanRecord{},
+		LastError: "GET \"https://graph.microsoft.com/v1.0/me/drive?access_token=secret-value\" failed",
+	}
+	report := buildScanReport(cache)
+	if report.Folders != 1 || report.Files != 1 || report.Photos != 1 {
+		t.Fatalf("wrong report totals: %+v", report)
+	}
+	if len(report.TopFolders) != 1 || report.TopFolders[0].Name != "Camera" || report.TopFolders[0].Folders != 1 || report.TopFolders[0].Files != 1 {
+		t.Fatalf("wrong top-level folder counts: %+v", report.TopFolders)
+	}
+	if strings.Contains(report.LastError, "secret-value") || strings.Contains(report.LastError, "https://") {
+		t.Fatalf("report error was not sanitized: %q", report.LastError)
+	}
+	if len(report.Excluded) != 2 {
+		t.Fatalf("vault and shared shortcut were not both listed: %+v", report.Excluded)
 	}
 }

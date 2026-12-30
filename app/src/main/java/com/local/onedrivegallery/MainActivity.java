@@ -95,6 +95,11 @@ public final class MainActivity extends Activity {
        String source=body.getString("source"),fileId=body.getString("id");if(!java.util.Set.of("phone","cloud").contains(source))throw new Exception("Unsupported preview source");if(source.equals("phone"))Gallery.known(fileId);
        runOnUiThread(()->startActivity(new Intent(MainActivity.this,PreviewActivity.class).putExtra("source",source).putExtra("id",fileId)));value=new JSONObject().put("ok",true);break;
       case "cancel":WorkService.stopped=true;Engine.call("cancel");value=new JSONObject().put("ok",true);break;
+      case "scanReport":value=Engine.call("scanReport",new JSONObject().put("includeShared",includeShared()));break;
+      case "explainMatch":
+       JSONObject phone=Gallery.known(body.getString("id"));String hashType=phone.optString("hashType","quickxor"),hash=hashType.equals("sha1")?phone.optString("sha1"):phone.optString("hash");
+       value=Engine.call("explainMatch",new JSONObject().put("name",phone.getString("name")).put("size",phone.getLong("size")).put("hash",hash).put("hashType",hashType));
+       break;
       case "folders":value=Engine.call("folders",body);break;
       case "open":openBrowser(body.getString("url"),false);value=new JSONObject().put("ok",true);break;
       case "openLogin":

@@ -47,6 +47,8 @@ window.Native={request(id,op,json){const body=JSON.parse(json);let value={ok:tru
  if(op==='comparison')value=updates(Number(body.since)||0);
  if(op==='result')value=window.qaOperation==='verifyPhoneDelete'?{count:2,verified:1,unconfirmed:1,token:'qa-token'}:{...info(),streamed:true};
  if(op==='folders')value={folders:body.id?[]:[{id:'photos',name:'Photos'},{id:'archive',name:'Archive'}]};
+ if(op==='scanReport')value={complete:true,verificationPending:false,includeShared:false,updated:'2026-12-29T19:00:00Z',verified:'2026-12-29T19:04:00Z',lastError:'',folders:18,files:45290,photos:43010,videos:2280,noChecksum:3,excluded:[{name:'Personal Vault',reason:'Personal Vault is excluded for safety'},{name:'Family Photos',reason:'Shared folder skipped by the shared-folder setting'}],excludedTotal:2,orphans:[],topFolders:[{name:'Camera backup',folders:8,files:39000,photos:37000,videos:2000,noChecksum:1},{name:'(OneDrive root)',folders:0,files:120,photos:100,videos:20,noChecksum:2}]};
+ if(op==='explainMatch')value={scanComplete:true,sameSize:1,sameSizeCandidates:[{path:'Camera backup/IMG_0001.jpg',size:2500000,checksum:'QuickXor checksum differs'}],sameName:1,sameNameFiles:[{path:'Archive/IMG_0001.jpg',size:2400000,checksum:'Cloud checksum is missing or uses another algorithm'}]};
  if(op==='preview'){document.getElementById('notice').textContent='Preview requested for '+body.id+' (test fixture)';}
  if(op==='confirmPhoneDelete'){window.qaConfirmDelete=body;document.getElementById('notice').textContent='Android deletion confirmation requested (test fixture)';}
  if(op==='cancel'){if(window.qaJob.operation==='compare')qaFinish(false);else window.qaJob={status:'error',operation:window.qaJob.operation,message:'Stopped'};}

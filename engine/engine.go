@@ -610,6 +610,73 @@ func matchWithAlgorithm(size int64, hash, algorithm string) (M, error) {
 	result["status"] = "missing"
 	return result, nil
 }
+
+type cloudMatchExplanation struct {
+	Path       string `json:"path"`
+	Size       int64  `json:"size"`
+	Shared     bool   `json:"shared,omitempty"`
+	Unresolved bool   `json:"unresolved,omitempty"`
+	Checksum   string `json:"checksum"`
+}
+
+func explainCloudItem(item Item, hash, algorithm string) cloudMatchExplanation {
+	result := cloudMatchExplanation{Path: item.Path, Size: item.Size, Shared: item.Shared, Unresolved: item.Unresolved}
+	if item.Unresolved {
+		result.Checksum = "Cloud folder location is unresolved"
+		return result
+	}
+	if hash == "" {
+		result.Checksum = "Phone checksum has not been calculated yet"
+		return result
+	}
+	if algorithm == "" {
+		algorithm = "quickxor"
+	}
+	cloudHash := item.Hash
+	label := "QuickXor"
+	if algorithm == "sha1" {
+		cloudHash = item.SHA1
+		label = "SHA-1"
+		hash = strings.ToLower(hash)
+	}
+	if cloudHash == "" {
+		result.Checksum = "Cloud checksum is missing or uses another algorithm"
+	} else if cloudHash == hash {
+		result.Checksum = label + " checksum matches"
+	} else {
+		result.Checksum = label + " checksum differs"
+	}
+	return result
+}
+func explainMatch(m M) (M, error) {
+	size := num(m, "size")
+	name := str(m, "name")
+	hash := str(m, "hash")
+	algorithm := str(m, "hashType")
+	mu.Lock()
+	complete := indexComplete
+	sameSizeItems := append([]Item(nil), indexBySize[size]...)
+	all := append([]Item(nil), index...)
+	mu.Unlock()
+	sameSize := []cloudMatchExplanation{}
+	for _, item := range sameSizeItems {
+		if len(sameSize) < 20 {
+			sameSize = append(sameSize, explainCloudItem(item, hash, algorithm))
+		}
+	}
+	sameName := []cloudMatchExplanation{}
+	sameNameTotal := 0
+	for _, item := range all {
+		if !strings.EqualFold(item.Name, name) {
+			continue
+		}
+		sameNameTotal++
+		if len(sameName) < 20 {
+			sameName = append(sameName, explainCloudItem(item, hash, algorithm))
+		}
+	}
+	return M{"scanComplete": complete, "sameSize": len(sameSizeItems), "sameSizeCandidates": sameSize, "sameName": sameNameTotal, "sameNameFiles": sameName}, nil
+}
 func hashFD(fd int64) (string, error) {
 	return hashFDAlgorithm(fd, "quickxor")
 }
@@ -1003,6 +1070,10 @@ func Call(operation, body string) (result string) {
 		value = M{"folders": folders}
 	case "scan":
 		value, err = doScan(ctx, m)
+	case "scanReport":
+		value = buildScanReport(loadDelta(config.GetValue("phone", "drive_id")))
+	case "explainMatch":
+		value, err = explainMatch(m)
 	case "match":
 		value, err = matchWithAlgorithm(num(m, "size"), str(m, "hash"), str(m, "hashType"))
 	case "matchBatch":

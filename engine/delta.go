@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,8 @@ type deltaCache struct {
 	Orphans        map[string]orphanRecord `json:"orphans,omitempty"`
 	SharedVerified string                  `json:"sharedVerified,omitempty"`
 	Verification   *verificationState      `json:"verification,omitempty"`
+	IncludeShared  bool                    `json:"includeShared,omitempty"`
+	LastError      string                  `json:"lastError,omitempty"`
 }
 
 var cacheDir string
@@ -225,10 +228,6 @@ func (v *verificationCrawl) processEntriesLocked(task verifyFolderTask, entries 
 		if _, deleted := m["deleted"]; deleted {
 			continue
 		}
-		special := str(child(m, "specialFolder"), "name")
-		if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
-			continue
-		}
 		childID := str(m, "id")
 		if childID == "" {
 			v.fatal = errors.New("OneDrive returned an item without an ID")
@@ -248,6 +247,10 @@ func (v *verificationCrawl) processEntriesLocked(task verifyFolderTask, entries 
 		}
 		remoteDrive, remoteID, isRemote := remoteReference(m)
 		v.state.Nodes[key] = m
+		special := str(child(m, "specialFolder"), "name")
+		if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
+			continue
+		}
 		if isRemote {
 			if !v.state.IncludeShared {
 				m["sharedRoot"] = false
@@ -394,10 +397,6 @@ func walkSharedSubtree(ctx context.Context, drive, id, parentKey, rootKey string
 		if _, deleted := m["deleted"]; deleted {
 			continue
 		}
-		special := str(child(m, "specialFolder"), "name")
-		if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
-			continue
-		}
 		childID := str(m, "id")
 		if childID == "" {
 			return errors.New("OneDrive returned a shared item without an ID")
@@ -410,6 +409,11 @@ func walkSharedSubtree(ctx context.Context, drive, id, parentKey, rootKey string
 		parent["id"] = parentKey
 		m["parentReference"] = parent
 		remoteDrive, remoteID, isRemote := remoteReference(m)
+		special := str(child(m, "specialFolder"), "name")
+		if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
+			out[key] = m
+			continue
+		}
 		if isRemote {
 			m["sharedRoot"] = true
 			out[key] = m
@@ -756,8 +760,7 @@ func mergeDelta(old, change M) M {
 	}
 	return old
 }
-func deltaItems(nodes map[string]M, orphans map[string]orphanRecord, includeSharedOption ...bool) []Item {
-	includeShared := len(includeSharedOption) > 0 && includeSharedOption[0]
+func deltaPaths(nodes map[string]M, includeShared bool) (map[string]string, map[string]bool) {
 	paths := map[string]string{}
 	valid := map[string]bool{}
 	visiting := map[string]bool{}
@@ -806,6 +809,14 @@ func deltaItems(nodes map[string]M, orphans map[string]orphanRecord, includeShar
 		valid[id] = true
 		return p, true
 	}
+	for id := range nodes {
+		resolve(id)
+	}
+	return paths, valid
+}
+func deltaItems(nodes map[string]M, orphans map[string]orphanRecord, includeSharedOption ...bool) []Item {
+	includeShared := len(includeSharedOption) > 0 && includeSharedOption[0]
+	paths, valid := deltaPaths(nodes, includeShared)
 	items := make([]Item, 0, len(nodes))
 	for id, m := range nodes {
 		if _, file := m["file"]; !file {
@@ -820,12 +831,191 @@ func deltaItems(nodes map[string]M, orphans map[string]orphanRecord, includeShar
 			items = append(items, item)
 			continue
 		}
-		if p, ok := resolve(id); ok {
-			items = append(items, toItem(m, p))
+		if valid[id] {
+			items = append(items, toItem(m, paths[id]))
 		}
 	}
 	return items
 }
+
+var scanErrorURLPattern = regexp.MustCompile(`https?://\S+`)
+
+func sanitizeScanError(text string) string {
+	text = scanErrorURLPattern.ReplaceAllString(text, "[link removed]")
+	parts := strings.Fields(text)
+	for i, part := range parts {
+		trimmed := strings.Trim(part, "(),.;")
+		lower := strings.ToLower(trimmed)
+		secret := strings.Contains(lower, "access_token") || strings.Contains(lower, "refresh_token") || strings.Contains(lower, "authorization:") || strings.HasPrefix(lower, "bearer ")
+		if secret || len(trimmed) > 120 {
+			parts[i] = "[redacted]"
+		}
+	}
+	text = strings.Join(parts, " ")
+	if len(text) > 500 {
+		text = text[:500] + "…"
+	}
+	return text
+}
+
+type scanExcludedItem struct {
+	Name   string `json:"name"`
+	Path   string `json:"path,omitempty"`
+	Reason string `json:"reason"`
+}
+
+type scanTopFolder struct {
+	Name       string `json:"name"`
+	Folders    int    `json:"folders"`
+	Files      int    `json:"files"`
+	Photos     int    `json:"photos"`
+	Videos     int    `json:"videos"`
+	NoChecksum int    `json:"noChecksum"`
+}
+
+type scanCoverageReport struct {
+	Complete            bool               `json:"complete"`
+	VerificationPending bool               `json:"verificationPending"`
+	IncludeShared       bool               `json:"includeShared"`
+	Updated             string             `json:"updated,omitempty"`
+	Verified            string             `json:"verified,omitempty"`
+	LastError           string             `json:"lastError,omitempty"`
+	Folders             int                `json:"folders"`
+	Files               int                `json:"files"`
+	Photos              int                `json:"photos"`
+	Videos              int                `json:"videos"`
+	NoChecksum          int                `json:"noChecksum"`
+	Excluded            []scanExcludedItem `json:"excluded"`
+	ExcludedTotal       int                `json:"excludedTotal"`
+	Orphans             []orphanRecord     `json:"orphans"`
+	TopFolders          []scanTopFolder    `json:"topFolders"`
+}
+
+func topLevelName(p string, folder bool) string {
+	if p == "" {
+		return "(OneDrive root)"
+	}
+	if slash := strings.Index(p, "/"); slash >= 0 {
+		return p[:slash]
+	}
+	if folder {
+		return p
+	}
+	return "(OneDrive root)"
+}
+func vaultNode(m M) bool {
+	special := str(child(m, "specialFolder"), "name")
+	return strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault")
+}
+func scanExclusion(m M, includeShared bool) (scanExcludedItem, bool) {
+	name := str(m, "name")
+	if vaultNode(m) {
+		return scanExcludedItem{Name: name, Reason: "Personal Vault is excluded for safety"}, true
+	}
+	_, _, remote := remoteReference(m)
+	if !remote {
+		return scanExcludedItem{}, false
+	}
+	sharedError := str(m, "sharedError")
+	if sharedError != "" {
+		return scanExcludedItem{Name: name, Reason: "Shared item could not be read: " + sanitizeScanError(sharedError)}, true
+	}
+	if !includeShared {
+		return scanExcludedItem{Name: name, Reason: "Shared folder skipped by the shared-folder setting"}, true
+	}
+	if _, folder := m["folder"]; !folder {
+		if _, remoteFolder := child(m, "remoteItem")["folder"]; !remoteFolder {
+			return scanExcludedItem{Name: name, Reason: "Shared files without a folder are not supported"}, true
+		}
+	}
+	return scanExcludedItem{}, false
+}
+func buildScanReport(c *deltaCache) scanCoverageReport {
+	includeShared := c.IncludeShared
+	paths, valid := deltaPaths(c.Nodes, includeShared)
+	items := deltaItems(c.Nodes, c.Orphans, includeShared)
+	report := scanCoverageReport{
+		Complete:            c.Complete && c.Next == "",
+		VerificationPending: c.Verification != nil,
+		IncludeShared:       includeShared,
+		Updated:             c.Updated,
+		Verified:            c.Verified,
+		LastError:           sanitizeScanError(c.LastError),
+		Excluded:            []scanExcludedItem{},
+		Orphans:             []orphanRecord{},
+		TopFolders:          []scanTopFolder{},
+	}
+	top := map[string]*scanTopFolder{}
+	topFor := func(name string) *scanTopFolder {
+		if entry := top[name]; entry != nil {
+			return entry
+		}
+		entry := &scanTopFolder{Name: name}
+		top[name] = entry
+		return entry
+	}
+	for _, item := range items {
+		report.Files++
+		if item.Type == "image" {
+			report.Photos++
+		}
+		if item.Type == "video" {
+			report.Videos++
+		}
+		noChecksum := item.Hash == "" && item.SHA1 == ""
+		if noChecksum {
+			report.NoChecksum++
+		}
+		entry := topFor(topLevelName(item.Path, false))
+		entry.Files++
+		if item.Type == "image" {
+			entry.Photos++
+		}
+		if item.Type == "video" {
+			entry.Videos++
+		}
+		if noChecksum {
+			entry.NoChecksum++
+		}
+	}
+	excludedTotal := 0
+	for id, m := range c.Nodes {
+		if exclusion, skip := scanExclusion(m, includeShared); skip {
+			if valid[id] {
+				exclusion.Path = paths[id]
+			}
+			excludedTotal++
+			if len(report.Excluded) < 200 {
+				report.Excluded = append(report.Excluded, exclusion)
+			}
+			continue
+		}
+		if !includeShared && str(m, "cacheDrive") != "" {
+			continue
+		}
+		if _, folder := m["folder"]; folder && valid[id] && paths[id] != "" {
+			report.Folders++
+			entry := topFor(topLevelName(paths[id], true))
+			entry.Folders++
+		}
+	}
+	report.ExcludedTotal = excludedTotal
+	for _, orphan := range c.Orphans {
+		if len(report.Orphans) < 200 {
+			report.Orphans = append(report.Orphans, orphan)
+		}
+	}
+	slices.SortFunc(report.Excluded, func(a, b scanExcludedItem) int {
+		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+	})
+	slices.SortFunc(report.Orphans, func(a, b orphanRecord) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	for _, entry := range top {
+		report.TopFolders = append(report.TopFolders, *entry)
+	}
+	slices.SortFunc(report.TopFolders, func(a, b scanTopFolder) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	return report
+}
+
 func missingParentInChain(nodes map[string]M, id string) (string, bool) {
 	seen := map[string]bool{}
 	cursor := id
@@ -972,6 +1162,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 		c.Nodes = map[string]M{}
 		c.Orphans = map[string]orphanRecord{}
 	}
+	c.IncludeShared = includeShared
 	resuming := c.Next != ""
 	incremental := !resuming && c.Complete && c.Delta != ""
 	mu.Lock()
@@ -995,6 +1186,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 	restarted := false
 	checkpoint := func() error { return saveDelta(c) }
 	fail := func(err error) ([]Item, error) {
+		c.LastError = sanitizeScanError(err.Error())
 		saveErr := checkpoint()
 		mu.Lock()
 		scanInfo["phase"] = "paused"
@@ -1076,6 +1268,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 			scanInfo["saved"] = true
 			mu.Unlock()
 			verifiedShared := false
+			nonfatalErrors := []string{}
 			verifyNeeded := verificationDue(c) || (includeShared && c.SharedVerified == "")
 			if verify && verifyNeeded {
 				if e := checkpoint(); e != nil {
@@ -1096,6 +1289,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 					// The delta feed is already a complete recursive enumeration, so a
 					// failed verification pass must not hold back scan completion. The
 					// unchanged Verified timestamp retries the crawl on a later scan.
+					nonfatalErrors = append(nonfatalErrors, "Folder verification: "+verifyErr.Error())
 					mu.Lock()
 					scanInfo["verifyError"] = verifyErr.Error()
 					mu.Unlock()
@@ -1144,6 +1338,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 				}
 				mu.Lock()
 				if repairErr != nil {
+					nonfatalErrors = append(nonfatalErrors, "Checksum repair: "+repairErr.Error())
 					scanInfo["repairError"] = repairErr.Error()
 				} else {
 					delete(scanInfo, "repairError")
@@ -1155,6 +1350,11 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 			}
 			if e := validateDelta(c.Nodes, c.Orphans); e != nil {
 				return fail(e)
+			}
+			if len(nonfatalErrors) == 0 {
+				c.LastError = ""
+			} else {
+				c.LastError = sanitizeScanError(strings.Join(nonfatalErrors, "; "))
 			}
 			items = deltaItems(c.Nodes, c.Orphans, includeShared)
 		}

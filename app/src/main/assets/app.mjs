@@ -49,6 +49,85 @@ function detailSheet(file,body,openPreview){
  dialog.onclose=()=>dialog.remove();
  dialog.showModal();
 }
+function reportTime(value){return value?new Date(value).toLocaleString():'Not finished yet';}
+function closeableDialog(titleText){
+ const dialog=node('dialog'),title=node('h2','',titleText),content=node('div','dialog-content'),close=node('button','done','Close');
+ title.tabIndex=-1;
+ dialog.append(title,content,close);
+ document.body.append(dialog);
+ close.onclick=()=>dialog.close();
+ dialog.addEventListener('close',()=>dialog.remove(),{once:true});
+ dialog.showModal();
+ return {dialog,content};
+}
+function statGrid(rows){
+ const grid=node('div','report-stats');
+ for(const [label,value] of rows){const cell=node('div');cell.append(node('strong','',Number(value||0).toLocaleString()),node('span','',label));grid.append(cell);}
+ return grid;
+}
+function reportList(items,empty,renderItem){
+ if(!items?.length)return node('p','muted',empty);
+ const list=node('ul','review-list');
+ for(const item of items.slice(0,200))list.append(renderItem(item));
+ if(items.length>200)list.append(node('li','muted',(items.length-200).toLocaleString()+' more not shown'));
+ return list;
+}
+function renderScanReport(content,r){
+ content.replaceChildren();
+ const state=node('p','scan-state '+(r.complete?'complete':'incomplete'),(r.complete?'Scan complete':'Scan incomplete')+(r.verificationPending?' · folder verification is resumable':''));
+ content.append(state,statGrid([['Folders',r.folders],['Files',r.files],['Photos',r.photos],['Videos',r.videos],['No checksum',r.noChecksum]]));
+ const dates=node('p','muted','Last completed scan: '+reportTime(r.updated)+' · Folder verification: '+reportTime(r.verified));
+ content.append(dates,node('p','muted','Shared folders: '+(r.includeShared?'included in this scan, match-only':'excluded in this scan')));
+ if(r.lastError)content.append(node('p','error','Last scan error: '+r.lastError));
+ content.append(node('h3','','Excluded from the scan'));
+ content.append(reportList(r.excluded,'No excluded folders or shared items were seen.',item=>{
+  const line=node('li','',item.name+' — '+item.reason);
+  if(item.path)line.append(node('div','metadata',item.path));
+  return line;
+ }));
+ if(r.excludedTotal>(r.excluded||[]).length)content.append(node('p','muted',(r.excludedTotal-(r.excluded||[]).length).toLocaleString()+' more excluded items are not shown.'));
+ if(r.orphans?.length){
+  content.append(node('h3','','Files with unresolved folders'));
+  content.append(reportList(r.orphans,'',item=>node('li','',item.name+' — '+item.reason)));
+ }
+ content.append(node('h3','','Top-level folders'));
+ content.append(reportList(r.topFolders,'No folders have been indexed yet.',folder=>{
+  const line=node('li','folder-count');
+  line.append(node('strong','',folder.name),node('span','',folder.folders.toLocaleString()+' folders · '+folder.files.toLocaleString()+' files · '+folder.photos.toLocaleString()+' photos · '+folder.videos.toLocaleString()+' videos'+(folder.noChecksum?' · '+folder.noChecksum.toLocaleString()+' no checksum':'')));
+  return line;
+ }));
+ content.append(node('p','muted','Shared folders are match-only. Personal Vault content is never scanned. Cloud links and access tokens are not included in this report.'));
+}
+async function showScanReport(){
+ const {dialog,content}=closeableDialog('OneDrive scan report');
+ content.append(node('p','muted','Reading the saved scan report…'));
+ try{
+  const r=await api('scanReport');
+  if(dialog.open)renderScanReport(content,r);
+ }catch(e){if(dialog.open)content.replaceChildren(node('p','error',e.message));}
+}
+function candidateList(items,empty){
+ return reportList(items,empty,item=>{
+  const line=node('li','',item.path);
+  line.append(node('div','metadata',bytes(item.size)+' · '+item.checksum+(item.shared?' · Shared folder':'' )+(item.unresolved?' · Cloud folder unresolved':'')));
+  return line;
+ });
+}
+async function showMatchExplanation(file){
+ const {dialog,content}=closeableDialog('Why is this not backed up?');
+ content.append(node('p','muted','Checking the cloud index for '+file.name+'…'));
+ try{
+  const r=await api('explainMatch',{id:file.id});
+  if(!dialog.open)return;
+  content.replaceChildren();
+  content.append(node('p','scan-state '+(r.scanComplete?'complete':'incomplete'),r.scanComplete?'The OneDrive scan was complete.':'The OneDrive scan was incomplete, so this answer can change after Refresh.'));
+  content.append(node('h3','','Same-size cloud files ('+Number(r.sameSize||0).toLocaleString()+')'));
+  content.append(candidateList(r.sameSizeCandidates,'No cloud file has exactly the same size.'));
+  content.append(node('h3','','Cloud files with this name ('+Number(r.sameName||0).toLocaleString()+')'));
+  content.append(candidateList(r.sameNameFiles,'No cloud file has this exact name.'));
+  content.append(node('p','muted','Checksums are compared when both sides have one. A same-size file with a different checksum is different content; this explanation never changes the backup status by itself.'));
+ }catch(e){if(dialog.open)content.replaceChildren(node('p','error',e.message));}
+}
 function layout(items){
  const phone=s.mode==='phone',folder=s.mode==='folder',ready=phone?s.media.length>0:!!report();
  $('filter-open').hidden=!ready;
@@ -113,7 +192,7 @@ function copyCard(file,group,reuse){
  body.append(node('p','path',phone?(file.album||'')+file.name:file.path));
  const dims=file.width&&file.height?`${file.width} × ${file.height} · `:'';const date=new Date(mediaDate(file));body.append(node('div','metadata',`${bytes(file.size)} · ${dims}${file.taken?'Taken':'Modified'} ${date.toLocaleString()}${file.duration?' · '+Math.round(file.duration/1000)+' sec':''}`));
  if(!phone){const open=node('button','',file.type==='video'?'▶ Play video':'Open preview');open.onclick=openPreview;body.append(open);}
- if(phone){if(file.message)body.append(node('p','metadata',file.message));for(const match of file.matches||[]){const b=node('button','',`OneDrive ↗ ${match.path}`);b.onclick=guarded(()=>api('open',{url:match.webUrl}));body.append(b);}}
+ if(phone){if(file.message)body.append(node('p','metadata',file.message));if(['missing','unknown'].includes(file.status)){const why=node('button','','Why is this not backed up?');why.onclick=guarded(()=>showMatchExplanation(file));body.append(why);}for(const match of file.matches||[]){const b=node('button','',`OneDrive ↗ ${match.path}`);b.onclick=guarded(()=>api('open',{url:match.webUrl}));body.append(b);}}
  else {const open=node('button','','OneDrive ↗');open.onclick=guarded(()=>api('open',{url:file.webUrl}));const keep=node('button','','Keep this copy; mark others');keep.disabled=s.busy;keep.onclick=()=>{s.queues[s.mode].set(group.id,new Set(group.files.filter(f=>f.id!==file.id).map(f=>f.id)));render();};body.append(open,keep);}
  if(phone){
   const info=node('button','tile-info');
@@ -266,6 +345,7 @@ function reviewPhoneDeletion(files){
 for(const mode of ['all','folder','phone'])$(`tab-${mode}`).onclick=guarded(()=>changeMode(mode));
 $('login').onclick=guarded(()=>start('login'));$('reopen-login').onclick=guarded(()=>api('openLogin'));$('permission').onclick=guarded(()=>api('permissions'));
 $('reconnect').onclick=guarded(()=>{$('preferences').close();return start('login');});
+$('scan-report').onclick=guarded(showScanReport);$('phone-scan-report').onclick=guarded(showScanReport);
 $('include-shared').onchange=guarded(async()=>{const enabled=$('include-shared').checked;const result=await api('setShared',{enabled});s.includeShared=!!result.includeShared;$('include-shared').checked=s.includeShared;s.phoneFresh=false;message(s.includeShared?'Shared folders will be included after the next refresh. They remain match-only.':'Shared folders will be excluded after the next refresh.');});
 $('browse-upload').onclick=guarded(chooseUploadFolder);$('reset-filters').onclick=()=>{for(const id of filterIds)$(id).value=defaultFilter(id);s.page=0;render();};
 $('compare').onclick=guarded(async()=>{s.phoneFresh=false;await start('compare');});

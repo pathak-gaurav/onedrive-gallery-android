@@ -454,3 +454,45 @@ func TestSharedShortcutsAreNotUploadDestinations(t *testing.T) {
 		t.Fatalf("shared shortcut upload destination filtering failed: %s", result)
 	}
 }
+
+func TestScanReportCountsAndExcludedNames(t *testing.T) {
+	setupDelta(t)
+	shared := sharedShortcutFixture()
+	vault := M{"id": "vault", "name": "Personal Vault", "parentReference": M{"id": "root"}, "folder": M{}, "specialFolder": M{"name": "vault"}}
+	file := deltaFile("a", "root", "a.jpg", "hash")
+	video := deltaFile("v", "root", "v.mp4", "video-hash")
+	video["file"].(map[string]any)["mimeType"] = "video/mp4"
+	noChecksum := deltaFile("n", "root", "n.jpg", "")
+	delete(noChecksum["file"].(map[string]any), "hashes")
+	client = &http.Client{Transport: verificationTransport(transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), shared, vault, file, video, noChecksum}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	}), shared, vault, file, video, noChecksum)}
+	if _, err := doScan(context.Background(), M{"mode": "all"}); err != nil {
+		t.Fatal(err)
+	}
+	result := Call("scanReport", `{}`)
+	for _, wanted := range []string{`"files":3`, `"photos":2`, `"videos":1`, `"noChecksum":1`, "Family Photos", "Personal Vault"} {
+		if !strings.Contains(result, wanted) {
+			t.Fatalf("scan report missing %s: %s", wanted, result)
+		}
+	}
+	if strings.Contains(result, "webUrl") || strings.Contains(result, "downloadUrl") || strings.Contains(result, "token") {
+		t.Fatalf("scan report exposed cloud URLs or tokens: %s", result)
+	}
+}
+
+func TestExplainMatchListsSameSizeAndSameName(t *testing.T) {
+	publishIndexLocked([]Item{
+		{ID: "same-size", Name: "other.jpg", Size: 42, Hash: "different", Path: "Camera/other.jpg"},
+		{ID: "same-name", Name: "photo.jpg", Size: 99, Hash: "other", Path: "Backup/photo.jpg"},
+	}, true)
+	result := Call("explainMatch", `{"name":"photo.jpg","size":42,"hash":"local","hashType":"quickxor"}`)
+	for _, wanted := range []string{"Camera/other.jpg", "Backup/photo.jpg", `"sameSize":1`, `"scanComplete":true`} {
+		if !strings.Contains(result, wanted) {
+			t.Fatalf("match explanation missing %s: %s", wanted, result)
+		}
+	}
+}

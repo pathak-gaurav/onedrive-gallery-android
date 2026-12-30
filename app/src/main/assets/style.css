@@ -155,3 +155,20 @@ dialog h2:focus{outline:none}
 @keyframes live-pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.75)}}
 .live-dot{width:9px;height:9px;border-radius:50%;background:var(--cta);flex:none;animation:live-pulse 1.6s ease-in-out infinite}
 @media(prefers-reduced-motion:reduce){.tile-status.pending::before,.tile-status.hashing::before{animation:none;border-color:#fff}.live-dot{animation:none}}
+
+/* Scan coverage and match explanation */
+.heading-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+.heading-actions button{white-space:nowrap}
+.report-link{width:100%;max-width:520px;margin:0 auto 8px;background:transparent;border:1px solid var(--line);color:var(--sub)}
+.ready .report-link{max-width:none;text-align:center}
+.dialog-content h3{margin:18px 0 7px;font-size:15px}
+.report-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;margin:10px 0}
+.report-stats div{background:var(--bg);border-radius:13px;padding:9px 7px;text-align:center;min-width:0}
+.report-stats strong{display:block;font-size:18px;font-variant-numeric:tabular-nums}
+.report-stats span{display:block;color:var(--sub);font-size:11px;margin-top:2px}
+.scan-state{border-radius:13px;padding:9px 11px;background:var(--bg);font-weight:600;font-size:14px}
+.scan-state.complete{color:var(--good)}
+.scan-state.incomplete{color:var(--warn)}
+.folder-count strong{display:block;margin-bottom:2px}
+.folder-count span{color:var(--sub);font-size:12px}
+@media(max-width:430px){.report-stats{grid-template-columns:repeat(3,minmax(0,1fr))}.heading-actions{width:100%}.heading-actions button{flex:1}}
