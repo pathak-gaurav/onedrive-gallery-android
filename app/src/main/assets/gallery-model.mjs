@@ -25,7 +25,7 @@ export function mergeLiveRows(store,update,previousId){
  if(update.complete&&!update.hasMore)for(const [id,row] of store)if(!row.version)store.delete(id);
  return {id:update.id,cursor:update.cursor,complete:!!update.complete};
 }
-export function selectablePhone(row,action,fresh){return action==='remove'?row.status==='uploaded':!!fresh&&!row.provisional&&row.status==='missing';}
+export function selectablePhone(row,action,fresh){return action==='remove'?row.status==='uploaded'&&!row.locationStripped:!!fresh&&!row.provisional&&row.status==='missing';}
 export function phoneSelectionBreakdown(items,selected,fresh){
  const files=items.filter(file=>selected.has(file.id));
  return {files,uploadable:files.filter(file=>selectablePhone(file,'upload',fresh)),backedUp:files.filter(file=>selectablePhone(file,'remove',fresh)),unconfirmed:files.filter(file=>!selectablePhone(file,'remove',fresh))};

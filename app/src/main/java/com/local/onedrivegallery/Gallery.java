@@ -20,9 +20,9 @@ final class Gallery {
  static final Map<String,JSONObject> originals=new HashMap<>();
  private static SQLiteDatabase cache;
  private static synchronized SQLiteDatabase cache(Context c){
-  if(cache==null)cache=new SQLiteOpenHelper(c.getApplicationContext(),"original-hashes.db",null,2){
-   public void onCreate(SQLiteDatabase db){db.execSQL("CREATE TABLE hashes (uri TEXT PRIMARY KEY, size INTEGER, modified INTEGER, generation INTEGER, hash TEXT NOT NULL, sha1_hash TEXT)");}
-   public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){if(oldVersion<2)db.execSQL("ALTER TABLE hashes ADD COLUMN sha1_hash TEXT");}
+  if(cache==null)cache=new SQLiteOpenHelper(c.getApplicationContext(),"original-hashes.db",null,3){
+   public void onCreate(SQLiteDatabase db){db.execSQL("CREATE TABLE hashes (uri TEXT PRIMARY KEY, size INTEGER, modified INTEGER, generation INTEGER, hash TEXT NOT NULL, sha1_hash TEXT, redacted_hash TEXT)");}
+   public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){if(oldVersion<2)db.execSQL("ALTER TABLE hashes ADD COLUMN sha1_hash TEXT");if(oldVersion<3)db.execSQL("ALTER TABLE hashes ADD COLUMN redacted_hash TEXT");}
   }.getWritableDatabase();return cache;
  }
  static boolean full(Context c){return granted(c,Manifest.permission.READ_MEDIA_IMAGES)&&granted(c,Manifest.permission.READ_MEDIA_VIDEO);}
@@ -54,12 +54,21 @@ final class Gallery {
   return c.getContentResolver().openFileDescriptor(MediaStore.setRequireOriginal(uri),"r");
  }
  static String hash(Context c,JSONObject row)throws Exception{return hash(c,row,"quickxor");}
+ private static String hashFD(ParcelFileDescriptor fd,String algorithm)throws Exception{
+  if(fd==null)throw new Exception("The local original is unavailable");
+  int nativeFd=ParcelFileDescriptor.dup(fd.getFileDescriptor()).detachFd();
+  return Engine.call("hash",new JSONObject().put("fd",nativeFd).put("algorithm",algorithm)).getString("hash");
+ }
  static String hash(Context c,JSONObject row,String algorithm)throws Exception{
-  try(ParcelFileDescriptor fd=original(c,row)){
-   if(fd==null)throw new Exception("The local original is unavailable");
-   int nativeFd=ParcelFileDescriptor.dup(fd.getFileDescriptor()).detachFd();
-   return Engine.call("hash",new JSONObject().put("fd",nativeFd).put("algorithm",algorithm)).getString("hash");
-  }
+  try(ParcelFileDescriptor fd=original(c,row)){return hashFD(fd,algorithm);}
+ }
+ static ParcelFileDescriptor redacted(Context c,JSONObject row)throws Exception{
+  Uri redacted=MediaStore.getRedactedUri(c.getContentResolver(),Uri.parse(row.getString("id")));
+  if(redacted==null)throw new Exception("Android could not prepare a copy without location metadata");
+  return c.getContentResolver().openFileDescriptor(redacted,"r");
+ }
+ static String redactedHash(Context c,JSONObject row)throws Exception{
+  try(ParcelFileDescriptor fd=redacted(c,row)){return hashFD(fd,"quickxor");}
  }
  static String cachedHash(Context c,JSONObject row)throws Exception{
   unchanged(c,row);SQLiteDatabase db=cache(c);
@@ -79,6 +88,18 @@ final class Gallery {
    values.put("uri",row.getString("id"));values.put("size",row.getLong("size"));values.put("modified",row.getLong("modified"));values.put("generation",row.getLong("generation"));values.put("hash",quick);db.insertWithOnConflict("hashes",null,values,SQLiteDatabase.CONFLICT_REPLACE);
   }
   return sha1;
+ }
+ static String cachedRedactedHash(Context c,JSONObject row)throws Exception{
+  unchanged(c,row);SQLiteDatabase db=cache(c);String[] key={row.getString("id"),String.valueOf(row.getLong("size")),String.valueOf(row.getLong("modified")),String.valueOf(row.getLong("generation"))};
+  try(Cursor cur=db.query("hashes",new String[]{"redacted_hash"},"uri=? AND size=? AND modified=? AND generation=?",key,null,null,null)){
+   if(cur.moveToFirst()&&!cur.isNull(0))return cur.getString(0);
+  }
+  String redacted=redactedHash(c,row);unchanged(c,row);android.content.ContentValues values=new android.content.ContentValues();values.put("redacted_hash",redacted);
+  if(db.update("hashes",values,"uri=? AND size=? AND modified=? AND generation=?",key)==0){
+   String quick=row.optString("hash");if(quick.isEmpty())quick=cachedHash(c,row);
+   values.put("uri",row.getString("id"));values.put("size",row.getLong("size"));values.put("modified",row.getLong("modified"));values.put("generation",row.getLong("generation"));values.put("hash",quick);db.insertWithOnConflict("hashes",null,values,SQLiteDatabase.CONFLICT_REPLACE);
+  }
+  return redacted;
  }
  static void unchanged(Context c,JSONObject row)throws Exception {
   try(Cursor cursor=c.getContentResolver().query(Uri.parse(row.getString("id")),new String[]{"_size","date_modified","generation_modified"},null,null,null)){

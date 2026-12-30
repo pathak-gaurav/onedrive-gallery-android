@@ -188,7 +188,7 @@ function copyCard(file,group,reuse){
  check.setAttribute('aria-label',`${phone?'Select':'Delete'} ${phone?file.album+file.name:file.path}`);preview.setAttribute('aria-label',previewLabel());
  check.onchange=()=>{if(phone){const cached=s.phoneCards.get(file.id);if(cached)cached.key=null;if(check.checked)s.phoneSelected.add(file.id);else s.phoneSelected.delete(file.id);preview.setAttribute('aria-label',previewLabel());}else if(!selectFile(group,s.queues[s.mode],file.id,check.checked)){check.checked=false;message('Keep at least one copy in every group.',true);}card.classList.toggle('selected',check.checked);updateSelection();};
  label.append(check,document.createTextNode(phone?'Select':'Select to delete'));body.append(label);
- if(phone){const status={uploaded:file.provisional?'Match found · checking changes':'Already uploaded',missing:'Not uploaded',unknown:'Needs review',pending:'Checking OneDrive…',hashing:'Reading original…'}[file.status]||file.status;body.append(node('p','badge '+file.status,status));}
+ if(phone){const status={uploaded:file.locationStripped?'Backed up (without location)':file.provisional?'Match found · checking changes':'Already uploaded',missing:'Not uploaded',unknown:'Needs review',pending:'Checking OneDrive…',hashing:'Reading original…'}[file.status]||file.status;body.append(node('p','badge '+file.status,status));if(file.locationStripped)body.append(node('p','metadata','The OneDrive copy matches the file without location metadata. It is not enough verification for phone deletion.'));}
  body.append(node('p','path',phone?(file.album||'')+file.name:file.path));
  const dims=file.width&&file.height?`${file.width} × ${file.height} · `:'';const date=new Date(mediaDate(file));body.append(node('div','metadata',`${bytes(file.size)} · ${dims}${file.taken?'Taken':'Modified'} ${date.toLocaleString()}${file.duration?' · '+Math.round(file.duration/1000)+' sec':''}`));
  if(!phone){const open=node('button','',file.type==='video'?'▶ Play video':'Open preview');open.onclick=openPreview;body.append(open);}
@@ -197,7 +197,7 @@ function copyCard(file,group,reuse){
  if(phone){
   const info=node('button','tile-info');
   const state=body.querySelector('.badge');
-  info.textContent=({uploaded:file.provisional?'Checking':'Backed up',missing:'Missing',pending:'Checking',hashing:'Checking',unknown:'Review'})[file.status]||file.status;
+  info.textContent=({uploaded:file.locationStripped?'No location':file.provisional?'Checking':'Backed up',missing:'Missing',pending:'Checking',hashing:'Checking',unknown:'Review'})[file.status]||file.status;
   info.classList.add(file.status);
   info.setAttribute('aria-label',state.textContent+'. Details for '+file.name);
   info.onclick=()=>detailSheet(file,body,openPreview);

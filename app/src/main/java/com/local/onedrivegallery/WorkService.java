@@ -72,7 +72,7 @@ public final class WorkService extends Service {
       for(int i=start;i<end;i++){
        JSONObject row=rows.getJSONObject(i),match=matches.getJSONObject(i-start);row.remove("message");
        try{
-        row.remove("hashType");
+        row.remove("hashType");row.remove("locationStripped");
         if(match.getString("status").equals("hash")){
          if(row.has("hashError"))throw new Exception(row.getString("hashError"));
          row.put("status","hashing").put("provisional",true);LiveComparison.publish(row);progress("Checking original: "+row.getString("name"),i,rows.length());
@@ -85,7 +85,15 @@ public final class WorkService extends Service {
          match=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",row.getString("sha1")).put("hashType","sha1"));
          if(match.getString("status").equals("uploaded"))row.put("hashType","sha1");
         }
-        if(match.getString("status").equals("uploaded")&&!row.has("hashType"))row.put("hashType","quickxor");
+        if(!match.getString("status").equals("uploaded")&&match.optInt("sameSize")>0){
+         row.put("status","hashing").put("provisional",true);LiveComparison.publish(row);progress("Checking original without location metadata: "+row.getString("name"),i,rows.length());
+         try{
+          String redacted=Gallery.cachedRedactedHash(this,row);
+          JSONObject redactedMatch=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",redacted).put("hashType","quickxor"));
+          if(redactedMatch.getString("status").equals("uploaded")){match=redactedMatch;row.put("locationStripped",true);}
+         }catch(Exception e){row.put("redactedHashError",e.getMessage());throw e;}
+        }
+        if(match.getString("status").equals("uploaded")&&!row.has("hashType")&&!row.optBoolean("locationStripped"))row.put("hashType","quickxor");
         row.put("status",match.getString("status")).put("matches",match.optJSONArray("matches")==null?new JSONArray():match.getJSONArray("matches")).put("provisional",!finalPass);
         if(match.has("message"))row.put("message",match.getString("message"));
        }catch(Exception e){row.put("status","unknown").put("message",e.getMessage()).put("provisional",!finalPass);}
@@ -99,18 +107,18 @@ public final class WorkService extends Service {
    }
   }finally{if(!cloud.isDone()){Engine.call("cancel");try{cloud.get(10,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception ignored){}}cloudWorker.shutdown();}
  }
+ private static boolean exactBackup(JSONObject row){return "uploaded".equals(row.optString("status"))&&!row.optBoolean("locationStripped");}
  JSONObject verifyPhoneDelete(JSONObject body)throws Exception{
   JSONArray ids=body.getJSONArray("ids");if(ids.length()==0||ids.length()>100)throw new Exception("Select between 1 and 100 phone files per deletion batch.");
   boolean allowUnconfirmed=body.optBoolean("allowUnconfirmed",false);int verified=0,unconfirmed=0;
   for(int i=0;i<ids.length();i++){
-   String status=Gallery.known(ids.getString(i)).getString("status");
-   if(status.equals("uploaded"))verified++;
+   if(exactBackup(Gallery.known(ids.getString(i))))verified++;
    else{if(!allowUnconfirmed)throw new Exception("Some selected phone files are not confirmed in OneDrive. Review the deletion warning before continuing.");unconfirmed++;}
   }
   progress("Rechecking the selected phone files…",0,ids.length());
   for(int i=0;i<ids.length();i++){
    if(stopped)throw new Exception("Phone deletion verification stopped");JSONObject row=Gallery.known(ids.getString(i));progress("Checking phone file "+(i+1)+" of "+ids.length(),i,ids.length());
-   if(row.getString("status").equals("uploaded")){Gallery.unchanged(this,row);String algorithm=row.optString("hashType","quickxor");String hash=Gallery.hash(this,row,algorithm);Gallery.unchanged(this,row);Engine.call("verifyMatch",new JSONObject().put("size",row.getLong("size")).put("hash",hash).put("hashType",algorithm));}
+   if(exactBackup(row)){Gallery.unchanged(this,row);String algorithm=row.optString("hashType","quickxor");String hash=Gallery.hash(this,row,algorithm);Gallery.unchanged(this,row);Engine.call("verifyMatch",new JSONObject().put("size",row.getLong("size")).put("hash",hash).put("hashType",algorithm));}
    else Gallery.unchanged(this,row);
   }
   return PhoneDeletion.prepare(ids).put("verified",verified).put("unconfirmed",unconfirmed);

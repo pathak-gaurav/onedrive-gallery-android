@@ -18,7 +18,7 @@ final class LiveComparison {
   // During indexing most pending files stay pending across many cloud pages.
   if(previous!=null && "pending".equals(row.optString("status")) && "pending".equals(previous.optString("status"))
     && previous.optBoolean("provisional")==row.optBoolean("provisional") && !row.has("message") && !previous.has("message"))return;
-  JSONObject copy=new JSONObject(row.toString());copy.remove("hash");copy.remove("hashError");
+  JSONObject copy=new JSONObject(row.toString());copy.remove("hash");copy.remove("sha1");copy.remove("hashError");copy.remove("redactedHashError");
   if(previous!=null){copy.put("version",previous.optLong("version"));if(copy.toString().equals(previous.toString()))return;counts.merge(previous.optString("status","pending"),-1,Integer::sum);}
   copy.put("version",++version);rows.remove(key);rows.put(key,copy);counts.merge(copy.optString("status","pending"),1,Integer::sum);
  }
