@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -915,5 +918,187 @@ func TestSharedFolderRefreshesWithoutFullVerification(t *testing.T) {
 	}
 	if !matched {
 		t.Fatalf("new shared file was not visible after incremental refresh: %+v", got)
+	}
+}
+
+func TestVerificationCrawlUsesBoundedConcurrency(t *testing.T) {
+	setupDelta(t)
+	folders := []any{}
+	for i := 0; i < 8; i++ {
+		id := fmt.Sprintf("f%d", i)
+		folders = append(folders, deltaFolder(id, "root", id))
+	}
+	active, maxActive := 0, 0
+	var concurrencyMu sync.Mutex
+	client = &http.Client{Transport: verificationTransport(transportFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	}), folders[0].(M), folders[1].(M), folders[2].(M), folders[3].(M), folders[4].(M), folders[5].(M), folders[6].(M), folders[7].(M))}
+	// verificationTransport answers instantly; wrap it with concurrency measurement for folder children.
+	base := client.Transport
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/items/f") {
+			concurrencyMu.Lock()
+			active++
+			if active > maxActive {
+				maxActive = active
+			}
+			concurrencyMu.Unlock()
+			defer func() {
+				concurrencyMu.Lock()
+				active--
+				concurrencyMu.Unlock()
+			}()
+			time.Sleep(75 * time.Millisecond)
+		}
+		return base.RoundTrip(r)
+	})}
+	if _, err := scanCloudNodes(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if maxActive < 3 {
+		t.Fatalf("verification crawl is not meaningfully concurrent: max active folder requests=%d", maxActive)
+	}
+	if maxActive > 4 {
+		t.Fatalf("verification crawl exceeded its concurrency bound: max active folder requests=%d", maxActive)
+	}
+}
+
+func TestVerificationCrawlCheckpointResumesPendingFolders(t *testing.T) {
+	setupDelta(t)
+	folder := deltaFolder("folder-a", "root", "Folder A")
+	phase := 1
+	rootChildrenRequests := 0
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") || strings.Contains(r.URL.Path, "/changes") {
+			return responseJSON(200, M{"value": []any{deltaRoot()}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/root/children") {
+			rootChildrenRequests++
+			return responseJSON(200, M{"value": []any{folder}}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/folder-a/children") {
+			if phase == 1 {
+				return responseJSON(400, M{"error": M{"message": "folder unavailable"}}), nil
+			}
+			return responseJSON(200, M{"value": []any{deltaFile("resumed-file", "folder-a", "resumed.jpg", "resumed-hash")}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	if _, err := syncDelta(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(cacheFile(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := M{}
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	pending := list(child(saved, "verification"), "pending")
+	if len(pending) == 0 {
+		t.Fatalf("interrupted verification did not checkpoint a pending folder queue: %s", raw)
+	}
+	phase = 2
+	rootChildrenRequests = 0
+	if _, err := syncDelta(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if rootChildrenRequests != 0 {
+		t.Fatalf("checkpointed verification restarted at the root instead of resuming (%d root requests)", rootChildrenRequests)
+	}
+	if got, _ := match(42, "resumed-hash"); got["status"] != "uploaded" {
+		t.Fatalf("checkpointed verification did not resume and publish crawled files: %+v", got)
+	}
+}
+
+func TestFailedSharedVerificationKeepsPreviouslyKnownFiles(t *testing.T) {
+	setupDelta(t)
+	shortcut := sharedShortcutFixture()
+	sharedFile := deltaFile("shared-file", "remote-root", "shared.jpg", "shared-hash")
+	failShared := false
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") || strings.Contains(r.URL.Path, "/changes") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), shortcut}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/drives/shared-drive/items/remote-root/children") {
+			if failShared {
+				return responseJSON(403, M{"error": M{"message": "shared folder unavailable"}}), nil
+			}
+			return responseJSON(200, M{"value": []any{sharedFile}}), nil
+		}
+		if strings.Contains(r.URL.Path, "/children") {
+			return responseJSON(200, M{"value": []any{shortcut}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	if _, err := doScan(context.Background(), M{"mode": "all", "includeShared": true}); err != nil {
+		t.Fatal(err)
+	}
+	cached := loadDelta("")
+	cached.Verified = time.Now().Add(-31 * 24 * time.Hour).Format(time.RFC3339)
+	if err := saveDelta(cached); err != nil {
+		t.Fatal(err)
+	}
+	failShared = true
+	if _, err := doScan(context.Background(), M{"mode": "all", "includeShared": true}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := match(42, "shared-hash")
+	matched := false
+	if matches, ok := got["matches"].([]Item); ok {
+		for _, item := range matches {
+			matched = matched || item.ID == "shared-file"
+		}
+	}
+	if !matched {
+		t.Fatalf("failed shared verification discarded previously known files: %+v", got)
+	}
+}
+
+func TestVerificationFailureKeepsConcurrentFolderQueued(t *testing.T) {
+	setupDelta(t)
+	folderA := deltaFolder("folder-a", "root", "Folder A")
+	folderB := deltaFolder("folder-b", "root", "Folder B")
+	releaseA := make(chan struct{})
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot()}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/root") {
+			return responseJSON(200, M{"id": "root", "name": "OneDrive"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/root/children") {
+			return responseJSON(200, M{"value": []any{folderA, folderB}}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/folder-a/children") {
+			<-releaseA
+			return responseJSON(200, M{"value": []any{}}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/folder-b/children") {
+			close(releaseA)
+			return responseJSON(400, M{"error": M{"message": "folder unavailable"}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	if _, err := syncDelta(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	saved := loadDelta("")
+	if saved.Verification == nil {
+		t.Fatal("verification checkpoint missing")
+	}
+	queued := map[string]bool{}
+	for _, task := range saved.Verification.Pending {
+		queued[task.ID] = true
+	}
+	if !queued["folder-a"] || !queued["folder-b"] {
+		t.Fatalf("concurrent verification failure lost pending folders: %+v", saved.Verification.Pending)
 	}
 }

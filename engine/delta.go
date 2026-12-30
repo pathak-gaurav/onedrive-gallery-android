@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs/config"
@@ -42,6 +43,7 @@ type deltaCache struct {
 	Verified       string                  `json:"verified"`
 	Orphans        map[string]orphanRecord `json:"orphans,omitempty"`
 	SharedVerified string                  `json:"sharedVerified,omitempty"`
+	Verification   *verificationState      `json:"verification,omitempty"`
 }
 
 var cacheDir string
@@ -85,8 +87,42 @@ func remoteReference(m M) (drive, id string, present bool) {
 func scanHalted(err error) bool {
 	return canceled.Load() || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
-func scanCloudNodes(ctx context.Context, includeSharedOption ...bool) (map[string]M, error) {
-	includeShared := len(includeSharedOption) > 0 && includeSharedOption[0]
+
+type verifyFolderTask struct {
+	Drive         string `json:"drive,omitempty"`
+	ID            string `json:"id"`
+	ParentKey     string `json:"parentKey"`
+	SharedRootKey string `json:"sharedRootKey,omitempty"`
+	CompleteKey   string `json:"completeKey,omitempty"`
+}
+
+type verificationState struct {
+	RootID        string             `json:"rootId"`
+	IncludeShared bool               `json:"includeShared"`
+	Pending       []verifyFolderTask `json:"pending,omitempty"`
+	Nodes         map[string]M       `json:"nodes"`
+	Seen          map[string]bool    `json:"seen"`
+	Files         int                `json:"files"`
+	Folders       int                `json:"folders"`
+	Started       string             `json:"started"`
+}
+
+type verificationCrawl struct {
+	cache       *deltaCache
+	state       *verificationState
+	mu          sync.Mutex
+	cond        *sync.Cond
+	next        int
+	active      int
+	activeTasks map[string]verifyFolderTask
+	fatal       error
+	lastSave    time.Time
+}
+
+func verificationTaskKey(task verifyFolderTask) string {
+	return task.Drive + cacheKeySeparator + task.ID
+}
+func freshVerificationState(ctx context.Context, includeShared bool) (*verificationState, error) {
 	root, err := graph(ctx, "GET", rootURL("")+"?$select=id,name", nil, nil)
 	if err != nil {
 		return nil, err
@@ -96,109 +132,248 @@ func scanCloudNodes(ctx context.Context, includeSharedOption ...bool) (map[strin
 		return nil, errors.New("OneDrive did not identify the root folder")
 	}
 	root["root"] = M{}
-	nodes := map[string]M{rootID: root}
-	files := 0
-	folders := 0
-	visiting := map[string]bool{}
-	var walk func(drive, id, parentKey, sharedRootKey string) error
-	walk = func(drive, id, parentKey, sharedRootKey string) error {
-		visitKey := drive + cacheKeySeparator + id
-		if visiting[visitKey] {
-			return errors.New("OneDrive returned a recursive folder reference")
-		}
-		visiting[visitKey] = true
-		defer delete(visiting, visitKey)
-		entries, err := childrenInDrive(ctx, drive, id)
-		if err != nil {
-			return err
-		}
-		folders++
-		for _, m := range entries {
-			if canceled.Load() {
-				return errors.New("Scan paused; continue comparison to resume saved progress")
-			}
-			if _, deleted := m["deleted"]; deleted {
-				continue
-			}
-			special := str(child(m, "specialFolder"), "name")
-			if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
-				continue
-			}
-			childID := str(m, "id")
-			if childID == "" {
-				return errors.New("OneDrive returned an item without an ID")
-			}
-			key := childID
-			if drive != "" {
-				key = sharedCacheKey(drive, childID)
-				m["cacheDrive"] = drive
-				m["cacheId"] = childID
-			}
-			parent := child(m, "parentReference")
-			parent["id"] = parentKey
-			m["parentReference"] = parent
-			remoteDrive, remoteID, isRemote := remoteReference(m)
-			if isRemote {
-				if sharedRootKey != "" {
-					m["sharedRootKey"] = sharedRootKey
-				}
-				nodes[key] = m
-				if !includeShared {
-					m["sharedRoot"] = false
-					m["sharedSkipped"] = true
-					continue
-				}
-				delete(m, "sharedSkipped")
-				m["sharedRoot"] = true
-				if remoteDrive == "" || remoteID == "" {
-					m["sharedError"] = "Microsoft did not identify the shared location"
-					continue
-				}
-				if _, folder := m["folder"]; !folder {
-					if _, remoteFolder := child(m, "remoteItem")["folder"]; !remoteFolder {
-						m["sharedError"] = "Shared files without a folder are not supported"
-						continue
-					}
-				}
-				nextRootKey := sharedRootKey
-				if drive == "" {
-					nextRootKey = key
-				}
-				if err := walk(remoteDrive, remoteID, key, nextRootKey); err != nil {
-					if scanHalted(err) {
-						return err
-					}
-					m["sharedError"] = err.Error()
-					continue
-				}
-				delete(m, "sharedError")
-				m["sharedComplete"] = true
-				continue
-			}
-			if sharedRootKey != "" {
-				m["sharedRootKey"] = sharedRootKey
-			}
-			nodes[key] = m
-			if _, file := m["file"]; file {
-				files++
-			}
-			if _, folder := m["folder"]; folder {
-				if err := walk(drive, childID, key, sharedRootKey); err != nil {
-					return err
-				}
-			}
-		}
-		mu.Lock()
-		scanInfo["verifyFiles"] = files
-		scanInfo["verifyFolders"] = folders
-		scanInfo["version"] = indexVersion
-		mu.Unlock()
-		return nil
+	task := verifyFolderTask{ID: rootID, ParentKey: rootID}
+	return &verificationState{
+		RootID:        rootID,
+		IncludeShared: includeShared,
+		Pending:       []verifyFolderTask{task},
+		Nodes:         map[string]M{rootID: root},
+		Seen:          map[string]bool{verificationTaskKey(task): true},
+		Started:       time.Now().Format(time.RFC3339),
+	}, nil
+}
+func reusableVerificationState(state *verificationState, includeShared bool) bool {
+	if state == nil || state.IncludeShared != includeShared || state.RootID == "" || state.Nodes == nil || state.Seen == nil {
+		return false
 	}
-	if err := walk("", rootID, rootID, ""); err != nil {
+	started, err := time.Parse(time.RFC3339, state.Started)
+	return err == nil && time.Since(started) < 24*time.Hour
+}
+func (v *verificationCrawl) compactLocked() {
+	if v.next == 0 {
+		return
+	}
+	if v.next >= len(v.state.Pending) {
+		v.state.Pending = nil
+	} else {
+		pending := append([]verifyFolderTask(nil), v.state.Pending[v.next:]...)
+		v.state.Pending = pending
+	}
+	v.next = 0
+}
+func (v *verificationCrawl) progressLocked() {
+	mu.Lock()
+	scanInfo["verifyFiles"] = v.state.Files
+	scanInfo["verifyFolders"] = v.state.Folders
+	scanInfo["verifyPending"] = len(v.state.Pending) - v.next + v.active
+	scanInfo["version"] = indexVersion
+	mu.Unlock()
+}
+func (v *verificationCrawl) saveCheckpointLocked() error {
+	v.compactLocked()
+	pending := make([]verifyFolderTask, 0, len(v.activeTasks)+len(v.state.Pending))
+	for _, task := range v.activeTasks {
+		pending = append(pending, task)
+	}
+	pending = append(pending, v.state.Pending...)
+	cacheCopy := *v.cache
+	stateCopy := *v.state
+	stateCopy.Pending = pending
+	cacheCopy.Verification = &stateCopy
+	return saveDelta(&cacheCopy)
+}
+func (v *verificationCrawl) checkpointLocked(force bool) {
+	if !force && time.Since(v.lastSave) < 2*time.Second {
+		return
+	}
+	if err := v.saveCheckpointLocked(); err != nil && v.fatal == nil {
+		v.fatal = fmt.Errorf("Verification progress could not be saved: %v", err)
+	}
+	v.lastSave = time.Now()
+}
+func (v *verificationCrawl) markSharedErrorLocked(rootKey string, err error) {
+	if rootKey == "" {
+		return
+	}
+	if node, ok := v.state.Nodes[rootKey]; ok {
+		node["sharedError"] = err.Error()
+		delete(node, "sharedComplete")
+	}
+}
+func (v *verificationCrawl) enqueueLocked(task verifyFolderTask) {
+	key := verificationTaskKey(task)
+	if v.state.Seen[key] {
+		if task.SharedRootKey != "" {
+			v.markSharedErrorLocked(task.SharedRootKey, errors.New("OneDrive returned a recursive shared folder reference"))
+		} else if v.fatal == nil {
+			v.fatal = errors.New("OneDrive returned a recursive folder reference")
+		}
+		return
+	}
+	v.state.Seen[key] = true
+	v.state.Pending = append(v.state.Pending, task)
+}
+func (v *verificationCrawl) processEntriesLocked(task verifyFolderTask, entries []M) bool {
+	v.state.Folders++
+	if task.CompleteKey != "" {
+		if node, ok := v.state.Nodes[task.CompleteKey]; ok {
+			delete(node, "sharedError")
+			node["sharedComplete"] = true
+		}
+	}
+	for _, m := range entries {
+		if _, deleted := m["deleted"]; deleted {
+			continue
+		}
+		special := str(child(m, "specialFolder"), "name")
+		if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
+			continue
+		}
+		childID := str(m, "id")
+		if childID == "" {
+			v.fatal = errors.New("OneDrive returned an item without an ID")
+			return false
+		}
+		key := childID
+		if task.Drive != "" {
+			key = sharedCacheKey(task.Drive, childID)
+			m["cacheDrive"] = task.Drive
+			m["cacheId"] = childID
+		}
+		parent := child(m, "parentReference")
+		parent["id"] = task.ParentKey
+		m["parentReference"] = parent
+		if task.SharedRootKey != "" {
+			m["sharedRootKey"] = task.SharedRootKey
+		}
+		remoteDrive, remoteID, isRemote := remoteReference(m)
+		v.state.Nodes[key] = m
+		if isRemote {
+			if !v.state.IncludeShared {
+				m["sharedRoot"] = false
+				m["sharedSkipped"] = true
+				continue
+			}
+			delete(m, "sharedSkipped")
+			m["sharedRoot"] = true
+			if remoteDrive == "" || remoteID == "" {
+				m["sharedError"] = "Microsoft did not identify the shared location"
+				continue
+			}
+			if _, folder := m["folder"]; !folder {
+				if _, remoteFolder := child(m, "remoteItem")["folder"]; !remoteFolder {
+					m["sharedError"] = "Shared files without a folder are not supported"
+					continue
+				}
+			}
+			rootKey := task.SharedRootKey
+			if task.Drive == "" {
+				rootKey = key
+				m["sharedRootKey"] = rootKey
+			}
+			v.enqueueLocked(verifyFolderTask{Drive: remoteDrive, ID: remoteID, ParentKey: key, SharedRootKey: rootKey, CompleteKey: key})
+			continue
+		}
+		if _, file := m["file"]; file {
+			v.state.Files++
+		}
+		if _, folder := m["folder"]; folder {
+			v.enqueueLocked(verifyFolderTask{Drive: task.Drive, ID: childID, ParentKey: key, SharedRootKey: task.SharedRootKey})
+		}
+	}
+	return v.fatal == nil
+}
+func (v *verificationCrawl) worker(ctx context.Context) {
+	for {
+		v.mu.Lock()
+		for v.fatal == nil && v.next >= len(v.state.Pending) && v.active > 0 {
+			v.cond.Wait()
+		}
+		if v.fatal != nil || (v.next >= len(v.state.Pending) && v.active == 0) {
+			v.mu.Unlock()
+			return
+		}
+		task := v.state.Pending[v.next]
+		v.next++
+		v.active++
+		v.activeTasks[verificationTaskKey(task)] = task
+		v.progressLocked()
+		v.mu.Unlock()
+
+		entries, err := childrenInDrive(ctx, task.Drive, task.ID)
+
+		v.mu.Lock()
+		v.active--
+		delete(v.activeTasks, verificationTaskKey(task))
+		if err != nil {
+			if task.SharedRootKey != "" && !scanHalted(err) {
+				v.markSharedErrorLocked(task.SharedRootKey, err)
+			} else {
+				v.state.Pending = append(v.state.Pending, task)
+				if v.fatal == nil {
+					v.fatal = err
+				}
+			}
+		} else if v.fatal == nil {
+			if !v.processEntriesLocked(task, entries) {
+				v.state.Pending = append(v.state.Pending, task)
+			}
+		} else {
+			v.state.Pending = append(v.state.Pending, task)
+		}
+		v.progressLocked()
+		v.checkpointLocked(false)
+		v.cond.Broadcast()
+		v.mu.Unlock()
+	}
+}
+func (v *verificationCrawl) run(ctx context.Context) error {
+	v.cond = sync.NewCond(&v.mu)
+	v.lastSave = time.Now()
+	workers := 4
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v.worker(ctx)
+		}()
+	}
+	wg.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if saveErr := v.saveCheckpointLocked(); saveErr != nil && v.fatal == nil {
+		v.fatal = fmt.Errorf("Verification progress could not be saved: %v", saveErr)
+	}
+	if v.fatal != nil {
+		return v.fatal
+	}
+	if len(v.state.Pending) != 0 {
+		return errors.New("OneDrive verification did not finish its folder queue")
+	}
+	return nil
+}
+func verifyCloudNodes(ctx context.Context, c *deltaCache, includeShared bool) (map[string]M, error) {
+	state := c.Verification
+	if !reusableVerificationState(state, includeShared) {
+		fresh, err := freshVerificationState(ctx, includeShared)
+		if err != nil {
+			return nil, err
+		}
+		state = fresh
+		c.Verification = state
+	}
+	crawl := &verificationCrawl{cache: c, state: state, activeTasks: map[string]verifyFolderTask{}}
+	if err := crawl.run(ctx); err != nil {
 		return nil, err
 	}
-	return nodes, nil
+	c.Verification = nil
+	return state.Nodes, nil
+}
+func scanCloudNodes(ctx context.Context, includeSharedOption ...bool) (map[string]M, error) {
+	includeShared := len(includeSharedOption) > 0 && includeSharedOption[0]
+	c := &deltaCache{Drive: config.GetValue("phone", "drive_id"), Nodes: map[string]M{}, Orphans: map[string]orphanRecord{}}
+	return verifyCloudNodes(ctx, c, includeShared)
 }
 
 func walkSharedSubtree(ctx context.Context, drive, id, parentKey, rootKey string, out map[string]M, visiting map[string]bool) error {
@@ -913,7 +1088,7 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 				scanInfo["repairFiles"] = 0
 				scanInfo["repairTotal"] = 0
 				mu.Unlock()
-				verifiedNodes, verifyErr := scanCloudNodes(ctx, includeShared)
+				verifiedNodes, verifyErr := verifyCloudNodes(ctx, c, includeShared)
 				if verifyErr != nil {
 					if canceled.Load() {
 						return fail(fmt.Errorf("OneDrive folder verification could not finish: %v", verifyErr))
@@ -925,9 +1100,23 @@ func syncDelta(ctx context.Context, verify bool, includeSharedOption ...bool) ([
 					scanInfo["verifyError"] = verifyErr.Error()
 					mu.Unlock()
 				} else {
+					failedSharedRoots := map[string]bool{}
+					for id, node := range verifiedNodes {
+						if str(node, "cacheDrive") == "" && str(node, "sharedError") != "" {
+							failedSharedRoots[id] = true
+						}
+					}
 					reconciled := make(map[string]M, len(verifiedNodes))
 					for id, node := range verifiedNodes {
 						reconciled[id] = mergeDelta(c.Nodes[id], node)
+					}
+					for id, old := range c.Nodes {
+						owner := str(old, "sharedRootKey")
+						if owner != "" && failedSharedRoots[owner] {
+							if _, present := reconciled[id]; !present {
+								reconciled[id] = old
+							}
+						}
 					}
 					c.Nodes = reconciled
 					c.Verified = time.Now().Format(time.RFC3339)
