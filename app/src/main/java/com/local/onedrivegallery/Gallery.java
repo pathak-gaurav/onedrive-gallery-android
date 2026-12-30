@@ -28,6 +28,7 @@ final class Gallery {
  static boolean full(Context c){return granted(c,Manifest.permission.READ_MEDIA_IMAGES)&&granted(c,Manifest.permission.READ_MEDIA_VIDEO);}
  static boolean granted(Context c,String permission){return c.checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED;}
  static JSONArray media(Context c)throws Exception {
+  String mediaVersion=MediaStore.getVersion(c,MediaStore.VOLUME_EXTERNAL_PRIMARY);android.content.SharedPreferences prefs=c.getSharedPreferences("gallery-cache",Context.MODE_PRIVATE);if(!mediaVersion.equals(prefs.getString("mediaVersion",""))){cache(c).delete("hashes",null,null);cache(c).delete("comparison_rows",null,null);prefs.edit().putString("mediaVersion",mediaVersion).apply();}
   JSONArray rows=new JSONArray();synchronized(originals){originals.clear();}
   for(boolean video:new boolean[]{false,true}){
    Uri collection=video?MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL):MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL);

@@ -338,14 +338,14 @@ function reviewPhoneUpload(){
 function reviewPhoneDeletion(files){
  if(!files.length)return;
  if(files.length>100){message('Android allows at most 100 phone files per deletion batch. Narrow the selection.',true);return;}
- const backedUp=files.filter(file=>file.status==='uploaded'),unconfirmed=files.filter(file=>file.status!=='uploaded');
+ const backedUp=files.filter(file=>selectablePhone(file,'remove')),unconfirmed=files.filter(file=>!selectablePhone(file,'remove'));
  const dialog=node('dialog');dialog.id='review-dialog';const title=node('h2','',`Delete ${files.length} ${files.length===1?'file':'files'} from this phone?`);
  const summary=node('div','selection-summary');
  summary.append(node('p','',`${backedUp.length} backed-up ${backedUp.length===1?'file':'files'}: rehashed and verified in OneDrive before deletion.`));
  if(unconfirmed.length)summary.append(node('p','error',`${unconfirmed.length} ${unconfirmed.length===1?'file is':'files are'} not confirmed in OneDrive and may be the only ${unconfirmed.length===1?'copy':'copies'}.`));
  summary.append(node('p','','Android asks you to confirm deletion from the phone. OneDrive copies are never deleted by this action.'));
  const list=node('ul','review-list'),cancel=node('button','','Cancel'),confirm=node('button','danger',unconfirmed.length?`Delete ${files.length} phone files`:'Verify backups & continue'),actions=node('div','row');
- for(const file of files){const state=({uploaded:'Backed up',missing:'Not uploaded',possible:'Possible copy',unknown:'Needs review',pending:'Checking',hashing:'Checking'})[file.status]||file.status;list.append(node('li','',`${(file.album||'')+file.name} — ${state}`));}
+ for(const file of files){const state=file.status==='uploaded'&&!selectablePhone(file,'remove')?(file.locationStripped?'OneDrive copy has no location data':'Old result, not rechecked'):({uploaded:'Backed up',missing:'Not uploaded',possible:'Possible copy',unknown:'Needs review',pending:'Checking',hashing:'Checking'})[file.status]||file.status;list.append(node('li','',`${(file.album||'')+file.name} — ${state}`));}
  actions.append(cancel,confirm);dialog.append(title,summary,list);document.body.append(dialog);
  if(unconfirmed.length){
   const acceptance=node('input');acceptance.type='checkbox';const risk=node('label','check-option');risk.append(acceptance,document.createTextNode(`I understand ${unconfirmed.length} selected ${unconfirmed.length===1?'file is':'files are'} not confirmed in OneDrive and may be permanently lost.`));dialog.append(risk);confirm.disabled=true;acceptance.onchange=()=>{confirm.disabled=!acceptance.checked;};
