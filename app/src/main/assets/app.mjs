@@ -1,5 +1,5 @@
 import {bytes,filterGroups,markExtras,selectFile,selectionPlans} from './model.mjs';
-import {mediaDate,filterPhone,extraCloudFilters,mergeLiveRows,selectablePhone,phoneSelectionBreakdown,elapsedSeconds} from './gallery-model.mjs';
+import {mediaDate,filterPhone,extraCloudFilters,mergeLiveRows,selectablePhone,phoneSelectionBreakdown,elapsedSeconds,networkPauseError} from './gallery-model.mjs';
 const $=id=>document.getElementById(id),pending=new Map();let seq=0;
 function api(op,body={}){return new Promise((resolve,reject)=>{const id=String(++seq);pending.set(id,{resolve,reject});if(!window.Native){pending.delete(id);reject(new Error('This screen runs inside the Android app.'));return;}window.Native.request(id,op,JSON.stringify(body));});}
 window.nativeResult=(id,json)=>{const promise=pending.get(String(id));if(!promise)return;pending.delete(String(id));try{const data=JSON.parse(json);if(data.error)promise.reject(new Error(data.error));else promise.resolve(data);}catch(e){promise.reject(e);}};
@@ -266,6 +266,16 @@ async function watch(){
     if(job.status==='error'){s.jobHandled=fingerprint;document.getElementById('review-dialog')?.close();message(job.message,true);}
     else{await completed(job.operation,await api('result'));s.jobHandled=fingerprint;}
    }
+   const networkPause=networkPauseError(job);
+   if(networkPause){
+    const key=networkPause.operation+'|'+(job.message||'');s.networkAttempts=s.networkAttempts||{};
+    if(!s.networkPaused||s.networkPaused.key!==key)s.networkPaused={...networkPause,key,attempts:s.networkAttempts[key]||0};
+    if(state.online!==false&&s.networkPaused.attempts<3){
+     const resume=s.networkPaused;s.networkAttempts[key]=resume.attempts+1;message('Connection is available again. Resuming the saved scan…');
+     await api('start',{operation:resume.operation,body:resume.body});s.jobHandled='';s.rewatch=true;s.networkPaused=null;continue;
+    }
+    if(s.networkPaused.attempts<3){await new Promise(r=>setTimeout(r,2000));continue;}
+   }else if(running)s.networkPaused=null;
    if(s.rewatch){s.rewatch=false;continue;}
    if(behind(state)){await new Promise(r=>setTimeout(r,150));continue;}
    break;

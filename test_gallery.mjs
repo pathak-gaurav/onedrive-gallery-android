@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {filterPhone,mediaDate,extraCloudFilters,dateRange,mergeLiveRows,selectablePhone,phoneSelectionBreakdown,elapsedSeconds} from './app/src/main/assets/gallery-model.mjs';
+import {filterPhone,mediaDate,extraCloudFilters,dateRange,mergeLiveRows,selectablePhone,phoneSelectionBreakdown,elapsedSeconds,networkPauseError} from './app/src/main/assets/gallery-model.mjs';
 const f={search:'',type:'all',min:'',max:'',sort:'newest',format:'all','status-filter':'all','date-from':'','date-to':''};
 const rows=[{id:'a',name:'old.jpg',album:'DCIM/',type:'image',status:'missing',size:100,taken:new Date(2026,9,1,12).getTime(),modified:1},{id:'b',name:'new.mp4',album:'Movies/',type:'video',status:'uploaded',size:200,taken:new Date(2026,9,2,23,59).getTime(),modified:2},{id:'c',name:'same.jpg',album:'DCIM/',type:'image',status:'unknown',size:300,taken:0,modified:new Date(2026,9,3,0,0).getTime()/1000}];
 test('date search includes the full end date and prefers captured date',()=>{
@@ -46,6 +46,15 @@ test('incomplete or partial streams never prune rows',()=>{
  assert.deepEqual([...store.keys()],['a'],'a partial final batch keeps every row');
  mergeLiveRows(store,{id:2,cursor:2,rows:[],complete:true,hasMore:false},2);
  assert.deepEqual([...store.keys()],[],'fully streamed finished comparison prunes rows that were not republished');
+});
+
+
+test('network scan failures are resumable but user pauses and uploads are not',()=>{
+ assert.equal(networkPauseError({status:'error',operation:'scan',message:'Microsoft could not be reached. Check your connection and refresh before retrying'})?.operation,'scan');
+ assert.equal(networkPauseError({status:'error',operation:'compare',message:'unexpected EOF'})?.operation,'compare');
+ assert.equal(networkPauseError({status:'error',operation:'scan',message:'Scan paused; continue comparison to resume saved progress'}),null);
+ assert.equal(networkPauseError({status:'error',operation:'upload',message:'Microsoft could not be reached'}),null);
+ assert.equal(networkPauseError({status:'running',operation:'scan',message:'Microsoft could not be reached'}),null);
 });
 
 test('job elapsed time uses the service start timestamp',()=>{

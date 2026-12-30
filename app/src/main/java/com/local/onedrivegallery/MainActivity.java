@@ -57,6 +57,11 @@ public final class MainActivity extends Activity {
  private WebResourceResponse response(String mime,byte[] bytes,int code){
   java.util.Map<String,String> headers=new java.util.HashMap<>();headers.put("Cache-Control","no-store");headers.put("X-Content-Type-Options","nosniff");headers.put("Content-Security-Policy","default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'");return new WebResourceResponse(mime,"UTF-8",code,code==200?"OK":"Unavailable",headers,new ByteArrayInputStream(bytes));
  }
+ private boolean online(){
+  android.net.ConnectivityManager networks=(android.net.ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);android.net.Network network=networks.getActiveNetwork();if(network==null)return false;
+  android.net.NetworkCapabilities capabilities=networks.getNetworkCapabilities(network);
+  return capabilities!=null&&capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)&&capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+ }
  private JSONObject permissionState()throws Exception{return new JSONObject().put("full",Gallery.full(this)).put("originals",Gallery.granted(this,Manifest.permission.ACCESS_MEDIA_LOCATION));}
  private boolean includeShared(){return getSharedPreferences("gallery-settings",MODE_PRIVATE).getBoolean("includeShared",false);}
  private void permissions(){
@@ -80,13 +85,13 @@ public final class MainActivity extends Activity {
     try{
      Engine.init(MainActivity.this);JSONObject body=new JSONObject(json);
      switch(operation){
-      case "status":WorkService.restoreComparison(MainActivity.this);value=Engine.call("status");value.put("job",WorkService.snapshot()).put("permissions",permissionState()).put("comparison",LiveComparison.info()).put("includeShared",includeShared());break;
+      case "status":WorkService.restoreComparison(MainActivity.this);value=Engine.call("status");value.put("job",WorkService.snapshot()).put("permissions",permissionState()).put("comparison",LiveComparison.info()).put("includeShared",includeShared()).put("online",online());break;
       case "comparison":value=LiveComparison.updates(body.optLong("since",0));break;
       case "permissions":runOnUiThread(()->permissions());value=new JSONObject().put("ok",true);break;
       case "setShared":getSharedPreferences("gallery-settings",MODE_PRIVATE).edit().putBoolean("includeShared",body.optBoolean("enabled",false)).apply();value=new JSONObject().put("ok",true).put("includeShared",includeShared());break;
       case "start":
-       String task=body.getString("operation");if(!java.util.Set.of("login","scan","compare","upload","delete","verifyPhoneDelete").contains(task))throw new Exception("Unsupported task");if(PhoneDeletion.awaiting||!WorkService.reserve(task))throw new Exception("Wait for the current task to finish");
-       Intent intent=new Intent(MainActivity.this,WorkService.class).putExtra("operation",task).putExtra("body",body.optJSONObject("body")==null?"{}":body.getJSONObject("body").toString());
+       String task=body.getString("operation");if(!java.util.Set.of("login","scan","compare","upload","delete","verifyPhoneDelete").contains(task))throw new Exception("Unsupported task");JSONObject taskBody=body.optJSONObject("body")==null?new JSONObject():body.getJSONObject("body");if(PhoneDeletion.awaiting||!WorkService.reserve(task,taskBody))throw new Exception("Wait for the current task to finish");
+       Intent intent=new Intent(MainActivity.this,WorkService.class).putExtra("operation",task).putExtra("body",taskBody.toString());
        try{startForegroundService(intent);}catch(Exception e){WorkService.failedStart();throw e;}value=new JSONObject().put("ok",true);break;
       case "result":value=WorkService.output();break;
       case "confirmPhoneDelete":

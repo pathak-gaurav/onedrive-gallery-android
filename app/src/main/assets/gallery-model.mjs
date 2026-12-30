@@ -37,3 +37,9 @@ export function extraCloudFilters(groups,f){
  return filtered;
 }
 export function elapsedSeconds(now,startedAt){return startedAt?Math.max(0,Math.floor((now-startedAt)/1000)):0;}
+export function networkPauseError(job){
+ if(job.status!=='error'||!['scan','compare'].includes(job.operation))return null;
+ const text=(job.message||'').toLowerCase();
+ if(!/(could not be reached|connection|network|timed out|timeout|\beof\b)/.test(text)||text.includes('scan paused'))return null;
+ return {operation:job.operation,body:job.resumeBody||{}};
+}
