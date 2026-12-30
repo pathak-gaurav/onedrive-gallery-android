@@ -25,14 +25,22 @@ type graphError struct {
 
 func (e *graphError) Error() string { return fmt.Sprintf("Microsoft (%d): %s", e.Status, e.Message) }
 
+type orphanRecord struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	ParentID string `json:"parentId"`
+	Reason   string `json:"reason"`
+}
+
 type deltaCache struct {
-	Drive    string       `json:"drive"`
-	Nodes    map[string]M `json:"nodes"`
-	Next     string       `json:"next"`
-	Delta    string       `json:"delta"`
-	Complete bool         `json:"complete"`
-	Updated  string       `json:"updated"`
-	Verified string       `json:"verified"`
+	Drive    string                  `json:"drive"`
+	Nodes    map[string]M            `json:"nodes"`
+	Next     string                  `json:"next"`
+	Delta    string                  `json:"delta"`
+	Complete bool                    `json:"complete"`
+	Updated  string                  `json:"updated"`
+	Verified string                  `json:"verified"`
+	Orphans  map[string]orphanRecord `json:"orphans,omitempty"`
 }
 
 var cacheDir string
@@ -316,7 +324,7 @@ func mergeDelta(old, change M) M {
 	}
 	return old
 }
-func deltaItems(nodes map[string]M) []Item {
+func deltaItems(nodes map[string]M, orphans map[string]orphanRecord) []Item {
 	paths := map[string]string{}
 	valid := map[string]bool{}
 	visiting := map[string]bool{}
@@ -368,15 +376,125 @@ func deltaItems(nodes map[string]M) []Item {
 		if _, file := m["file"]; !file {
 			continue
 		}
+		if _, orphan := orphans[id]; orphan {
+			item := toItem(m, str(m, "name"))
+			item.Unresolved = true
+			items = append(items, item)
+			continue
+		}
 		if p, ok := resolve(id); ok {
 			items = append(items, toItem(m, p))
 		}
 	}
 	return items
 }
-func validateDelta(nodes map[string]M) error {
+func missingParentInChain(nodes map[string]M, id string) (string, bool) {
+	seen := map[string]bool{}
+	cursor := id
+	for {
+		node, exists := nodes[cursor]
+		if !exists {
+			return cursor, true
+		}
+		if seen[cursor] {
+			return "", false
+		}
+		seen[cursor] = true
+		if _, deleted := node["deleted"]; deleted {
+			return "", false
+		}
+		if _, remote := node["remoteItem"]; remote {
+			return "", false
+		}
+		special := str(child(node, "specialFolder"), "name")
+		if strings.EqualFold(special, "vault") || strings.EqualFold(special, "personalVault") {
+			return "", false
+		}
+		if _, root := node["root"]; root {
+			return "", false
+		}
+		parent := str(child(node, "parentReference"), "id")
+		if parent == "" {
+			return "", false
+		}
+		cursor = parent
+	}
+}
+func unresolvedDeltaParent(nodes map[string]M, skip map[string]bool) (string, string) {
+	ids := make([]string, 0, len(nodes))
+	for id, m := range nodes {
+		if _, file := m["file"]; file {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if skip[id] {
+			continue
+		}
+		if parent, missing := missingParentInChain(nodes, id); missing {
+			return id, parent
+		}
+	}
+	return "", ""
+}
+func orphanReason(err error) string {
+	var ge *graphError
+	if errors.As(err, &ge) {
+		return fmt.Sprintf("Parent folder unavailable (HTTP %d)", ge.Status)
+	}
+	return "Parent folder could not be read"
+}
+func repairDeltaParents(ctx context.Context, c *deltaCache) error {
+	if c.Orphans == nil {
+		c.Orphans = map[string]orphanRecord{}
+	}
+	for id := range c.Orphans {
+		if _, missing := missingParentInChain(c.Nodes, id); !missing {
+			delete(c.Orphans, id)
+		}
+	}
+	selected := url.QueryEscape("id,name,size,file,folder,parentReference,remoteItem,specialFolder,eTag,lastModifiedDateTime,webUrl,image,video,photo")
+	skip := map[string]bool{}
+	failed := map[string]error{}
+	for steps := 0; steps < 2*len(c.Nodes)+20; steps++ {
+		fileID, parentID := unresolvedDeltaParent(c.Nodes, skip)
+		if fileID == "" {
+			return nil
+		}
+		if canceled.Load() {
+			return errors.New("Scan paused; continue comparison to resume saved progress")
+		}
+		err, knownFailure := failed[parentID]
+		if !knownFailure {
+			var parent M
+			parent, err = graph(ctx, "GET", itemURL(parentID)+"?$select="+selected, nil, nil)
+			if err == nil && str(parent, "id") == "" {
+				err = errors.New("OneDrive returned an incomplete parent record")
+			}
+			if err == nil {
+				c.Nodes[parentID] = mergeDelta(c.Nodes[parentID], parent)
+				delete(c.Orphans, fileID)
+				continue
+			}
+			failed[parentID] = err
+		}
+		file := c.Nodes[fileID]
+		name := str(file, "name")
+		if name == "" {
+			name = fileID
+		}
+		c.Orphans[fileID] = orphanRecord{ID: fileID, Name: name, ParentID: parentID, Reason: orphanReason(err)}
+		skip[fileID] = true
+	}
+	return errors.New("OneDrive returned too many unresolved parent folders")
+}
+func validateDelta(nodes map[string]M, orphans map[string]orphanRecord) error {
 	for id, m := range nodes {
 		if _, file := m["file"]; !file {
+			continue
+		}
+		if _, orphan := orphans[id]; orphan {
 			continue
 		}
 		seen := map[string]bool{}
@@ -413,11 +531,12 @@ func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 	c := loadDelta(drive)
 	if c.Next == "" && !c.Complete {
 		c.Nodes = map[string]M{}
+		c.Orphans = map[string]orphanRecord{}
 	}
 	resuming := c.Next != ""
 	incremental := !resuming && c.Complete && c.Delta != ""
 	mu.Lock()
-	publishIndexLocked(deltaItems(c.Nodes), false)
+	publishIndexLocked(deltaItems(c.Nodes, c.Orphans), false)
 	scanInfo = M{"phase": "indexing", "files": len(index), "pages": 0, "cached": len(index), "resuming": resuming, "incremental": incremental, "version": indexVersion}
 	mu.Unlock()
 	firstURL := rootURL("") + "/delta?$top=500&$select=" + url.QueryEscape("id,name,size,file,folder,root,parentReference,deleted,remoteItem,specialFolder,eTag,lastModifiedDateTime,webUrl,image,video,photo")
@@ -502,7 +621,7 @@ func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 		if next == "" && delta == "" {
 			return fail(errors.New("Microsoft did not confirm that the cloud index is complete"))
 		}
-		items := deltaItems(c.Nodes)
+		items := deltaItems(c.Nodes, c.Orphans)
 		pages++
 		done := next == ""
 		c.Next = next
@@ -567,10 +686,13 @@ func syncDelta(ctx context.Context, verify bool) ([]Item, error) {
 				}
 				mu.Unlock()
 			}
-			if e := validateDelta(c.Nodes); e != nil {
+			if e := repairDeltaParents(ctx, c); e != nil {
 				return fail(e)
 			}
-			items = deltaItems(c.Nodes)
+			if e := validateDelta(c.Nodes, c.Orphans); e != nil {
+				return fail(e)
+			}
+			items = deltaItems(c.Nodes, c.Orphans)
 		}
 		if done || time.Since(lastSave) >= 5*time.Second {
 			if e = checkpoint(); e != nil {

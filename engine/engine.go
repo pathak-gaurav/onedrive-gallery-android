@@ -34,20 +34,21 @@ const graphRoot = "https://graph.microsoft.com/v1.0"
 
 type M = map[string]any
 type Item struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Size     int64  `json:"size"`
-	Path     string `json:"path"`
-	Modified string `json:"modified"`
-	Taken    string `json:"taken"`
-	Hash     string `json:"hash"`
-	SHA1     string `json:"sha1"`
-	ETag     string `json:"etag"`
-	WebURL   string `json:"webUrl"`
-	Type     string `json:"type"`
-	Width    int    `json:"width"`
-	Height   int    `json:"height"`
-	Duration int64  `json:"duration"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Size       int64  `json:"size"`
+	Path       string `json:"path"`
+	Modified   string `json:"modified"`
+	Taken      string `json:"taken"`
+	Hash       string `json:"hash"`
+	SHA1       string `json:"sha1"`
+	ETag       string `json:"etag"`
+	WebURL     string `json:"webUrl"`
+	Type       string `json:"type"`
+	Width      int    `json:"width"`
+	Height     int    `json:"height"`
+	Duration   int64  `json:"duration"`
+	Unresolved bool   `json:"unresolved,omitempty"`
 }
 type Group struct {
 	ID       string `json:"id"`
@@ -482,7 +483,12 @@ func match(size int64, hash string) (M, error) {
 	defer mu.Unlock()
 	candidates := []Item{}
 	unknown := false
+	unresolved := false
 	for _, i := range indexBySize[size] {
+		if i.Unresolved {
+			unresolved = true
+			continue
+		}
 		if hash != "" && i.Hash == hash {
 			candidates = append(candidates, i)
 		}
@@ -500,6 +506,9 @@ func match(size int64, hash string) (M, error) {
 	}
 	if !indexComplete {
 		return M{"status": "pending"}, nil
+	}
+	if unresolved {
+		return M{"status": "unknown", "message": "A same-size OneDrive file has an unresolved folder location"}, nil
 	}
 	if unknown {
 		return M{"status": "unknown", "message": "A same-size OneDrive file has no comparable checksum"}, nil

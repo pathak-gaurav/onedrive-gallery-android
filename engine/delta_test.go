@@ -701,3 +701,85 @@ func TestChecksumRepairContinuesAfterFailedBatch(t *testing.T) {
 		t.Fatalf("later checksum batch was not applied: %+v", cache.Nodes["z"])
 	}
 }
+
+func TestMissingDeltaParentIsFetched(t *testing.T) {
+	setupDelta(t)
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), deltaFile("o", "folder", "o.jpg", "h")}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/folder") {
+			return responseJSON(200, deltaFolder("folder", "root", "Recovered")), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	items, err := syncDelta(context.Background(), false)
+	if err != nil {
+		t.Fatalf("missing parent was not fetched: %v", err)
+	}
+	if len(items) != 1 || items[0].Path != "Recovered/o.jpg" {
+		t.Fatalf("orphan path did not resolve after fetching its parent: %+v", items)
+	}
+}
+
+func TestUnresolvableOrphanCompletesButNeverCountsAsMissingOrBackedUp(t *testing.T) {
+	setupDelta(t)
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), deltaFile("o", "gone", "o.jpg", "h"), deltaFile("a", "root", "a.jpg", "same")}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/gone") {
+			return responseJSON(404, M{"error": M{"message": "not found"}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	items, err := syncDelta(context.Background(), false)
+	if err != nil {
+		t.Fatalf("one orphan blocked scan completion: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("unresolved orphan should stay visible for cautious review: %+v", items)
+	}
+	for _, hash := range []string{"h", "different"} {
+		got, _ := match(42, hash)
+		if got["status"] != "unknown" {
+			t.Fatalf("unresolved same-size orphan classified hash %q as %v", hash, got["status"])
+		}
+	}
+}
+
+func TestOrphanFlagClearsWhenParentArrivesInLaterDelta(t *testing.T) {
+	setupDelta(t)
+	file := deltaFile("o", "gone", "o.jpg", "h")
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/delta") {
+			return responseJSON(200, M{"value": []any{deltaRoot(), file}, "@odata.deltaLink": graphRoot + "/changes"}), nil
+		}
+		if strings.Contains(r.URL.Path, "/items/gone") {
+			return responseJSON(404, M{"error": M{"message": "not found"}}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	if _, err := syncDelta(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := match(42, "h"); got["status"] != "unknown" {
+		t.Fatalf("unresolved orphan was not cautious before repair: %+v", got)
+	}
+	client = &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == graphRoot+"/changes" {
+			return responseJSON(200, M{"value": []any{deltaFolder("gone", "root", "Recovered")}, "@odata.deltaLink": graphRoot + "/changes2"}), nil
+		}
+		return nil, fmt.Errorf("unexpected request %s", r.URL.Path)
+	})}
+	items, err := syncDelta(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Path != "Recovered/o.jpg" {
+		t.Fatalf("resolved orphan did not regain its cloud path: %+v", items)
+	}
+	if got, _ := match(42, "h"); got["status"] != "uploaded" {
+		t.Fatalf("resolved orphan still cannot match: %+v", got)
+	}
+}
