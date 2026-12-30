@@ -25,6 +25,16 @@ public final class WorkService extends Service {
  void notifyProgress(String message){if(SystemClock.elapsedRealtime()-lastNotification<1000)return;lastNotification=SystemClock.elapsedRealtime();try{getSystemService(NotificationManager.class).notify(1,notification(message));}catch(Exception ignored){}}
  private boolean includeShared(){return getSharedPreferences("gallery-settings",MODE_PRIVATE).getBoolean("includeShared",false);}
  private JSONObject scanBody(JSONObject body)throws Exception{return body.put("includeShared",includeShared());}
+ private static boolean restoreAttempted;
+ static synchronized void restoreComparison(android.content.Context context){
+  synchronized(lock){if(reserved)return;}
+  if(restoreAttempted||!LiveComparison.empty())return;
+  restoreAttempted=true;
+  try{
+   if(!Gallery.hasSavedComparison(context))return;
+   JSONArray rows=Gallery.media(context);Gallery.applySavedComparison(context,rows);LiveComparison.restore(rows,Gallery.full(context));
+  }catch(Exception ignored){}
+ }
  Notification notification(String message){
   PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
   return new Notification.Builder(this,"work").setContentTitle("OneDrive Gallery").setContentText(message).setSmallIcon(android.R.drawable.ic_menu_gallery).setContentIntent(open).setOngoing(true).build();
@@ -57,7 +67,7 @@ public final class WorkService extends Service {
   });return START_NOT_STICKY;
  }
  JSONObject compare(boolean refresh)throws Exception{
-  progress("Reading local photos and videos…",0,0);JSONArray rows=Gallery.media(this);boolean full=Gallery.full(this);LiveComparison.begin(rows,full);
+  progress("Reading local photos and videos…",0,0);JSONArray rows=Gallery.media(this);boolean full=Gallery.full(this);Gallery.applySavedComparison(this,rows);LiveComparison.begin(rows,full);
   Engine.call("invalidateIndex");ExecutorService cloudWorker=Executors.newSingleThreadExecutor();java.util.concurrent.Future<JSONObject> cloud=cloudWorker.submit(()->Engine.call("scan",scanBody(new JSONObject().put("mode","all"))));long seen=-1;
   try{
    while(true){
@@ -72,7 +82,7 @@ public final class WorkService extends Service {
       for(int i=start;i<end;i++){
        JSONObject row=rows.getJSONObject(i),match=matches.getJSONObject(i-start);row.remove("message");
        try{
-        row.remove("hashType");row.remove("locationStripped");
+        row.remove("hashType");row.remove("locationStripped");row.remove("persisted");row.remove("statusAsOf");
         if(match.getString("status").equals("hash")){
          if(row.has("hashError"))throw new Exception(row.getString("hashError"));
          row.put("status","hashing").put("provisional",true);LiveComparison.publish(row);progress("Checking original: "+row.getString("name"),i,rows.length());
@@ -101,13 +111,20 @@ public final class WorkService extends Service {
       }
       JSONObject info=LiveComparison.info();progress(finalPass?"Finishing comparison…":"Comparing while OneDrive metadata arrives…",info.getJSONObject("counts").optInt("uploaded"),rows.length());
      }
-     if(done){try{cloud.get();}catch(java.util.concurrent.ExecutionException e){throw new Exception(e.getCause().getMessage());}if(!finalPass)throw new Exception("Cloud refresh did not finish. Results remain provisional.");LiveComparison.finish(true);progress("Comparison complete",rows.length(),rows.length());return LiveComparison.info().put("streamed",true).put("comparedAt",System.currentTimeMillis());}
+     if(done){
+      try{cloud.get();}catch(java.util.concurrent.ExecutionException e){throw new Exception(e.getCause().getMessage());}
+      if(!finalPass)throw new Exception("Cloud refresh did not finish. Results remain provisional.");
+      LiveComparison.finish(true);progress("Comparison complete",rows.length(),rows.length());
+      long comparedAt=System.currentTimeMillis();JSONObject finished=LiveComparison.info().put("streamed",true).put("comparedAt",comparedAt);
+      try{Gallery.saveComparison(this,rows,comparedAt,full);}catch(Exception e){finished.put("persistError",e.getMessage());}
+      return finished;
+     }
     }
     Thread.sleep(350);
    }
   }finally{if(!cloud.isDone()){Engine.call("cancel");try{cloud.get(10,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception ignored){}}cloudWorker.shutdown();}
  }
- private static boolean exactBackup(JSONObject row){return "uploaded".equals(row.optString("status"))&&!row.optBoolean("locationStripped");}
+ private static boolean exactBackup(JSONObject row){return "uploaded".equals(row.optString("status"))&&!row.optBoolean("locationStripped")&&!row.optBoolean("persisted");}
  JSONObject verifyPhoneDelete(JSONObject body)throws Exception{
   JSONArray ids=body.getJSONArray("ids");if(ids.length()==0||ids.length()>100)throw new Exception("Select between 1 and 100 phone files per deletion batch.");
   boolean allowUnconfirmed=body.optBoolean("allowUnconfirmed",false);int verified=0,unconfirmed=0;
@@ -125,7 +142,7 @@ public final class WorkService extends Service {
  }
  JSONObject upload(JSONObject body)throws Exception{
   JSONArray ids=body.getJSONArray("ids");if(ids.length()==0)throw new Exception("Select missing files first");String target=body.getString("destination");
-  for(int i=0;i<ids.length();i++){JSONObject row=Gallery.known(ids.getString(i));if(!row.getString("status").equals("missing"))throw new Exception("Only files confirmed missing can be uploaded");}
+  for(int i=0;i<ids.length();i++){JSONObject row=Gallery.known(ids.getString(i));if(row.optBoolean("persisted")||row.optBoolean("provisional")||!row.getString("status").equals("missing"))throw new Exception("Only freshly confirmed missing files can be uploaded");}
   progress("Refreshing OneDrive before uploading…",0,ids.length());Engine.call("scan",new JSONObject().put("mode","all"));JSONArray outcomes=new JSONArray();
   for(int i=0;i<ids.length();i++){
    if(stopped)break;JSONObject row=Gallery.known(ids.getString(i));progress("Uploading "+(i+1)+" of "+ids.length()+": "+row.getString("name"),i,ids.length());

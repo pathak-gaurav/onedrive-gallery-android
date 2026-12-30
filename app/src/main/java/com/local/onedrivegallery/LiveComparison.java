@@ -6,13 +6,18 @@ import java.util.LinkedHashMap;
 
 final class LiveComparison {
  private static final LinkedHashMap<String,JSONObject> rows=new LinkedHashMap<>();
- private static long version,id;
+ private static long version,id,serial;
  private static boolean complete,fullAccess;
  private static final java.util.Map<String,Integer> counts=new java.util.HashMap<>();
  static synchronized void begin(JSONArray media,boolean full)throws Exception{
-  rows.clear();counts.clear();version=0;id=System.currentTimeMillis();complete=false;fullAccess=full;
+  rows.clear();counts.clear();version=0;id=++serial;complete=false;fullAccess=full;
   for(int i=0;i<media.length();i++)publish(media.getJSONObject(i));
  }
+ static synchronized void restore(JSONArray media,boolean full)throws Exception{
+  rows.clear();counts.clear();version=0;id=++serial;complete=false;fullAccess=full;
+  for(int i=0;i<media.length();i++)publish(media.getJSONObject(i));
+ }
+ static synchronized boolean empty(){return rows.isEmpty();}
  static synchronized void publish(JSONObject row)throws Exception{
   String key=row.getString("id");JSONObject previous=rows.get(key);
   // During indexing most pending files stay pending across many cloud pages.

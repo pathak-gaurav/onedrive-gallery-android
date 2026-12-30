@@ -20,9 +20,9 @@ final class Gallery {
  static final Map<String,JSONObject> originals=new HashMap<>();
  private static SQLiteDatabase cache;
  private static synchronized SQLiteDatabase cache(Context c){
-  if(cache==null)cache=new SQLiteOpenHelper(c.getApplicationContext(),"original-hashes.db",null,3){
-   public void onCreate(SQLiteDatabase db){db.execSQL("CREATE TABLE hashes (uri TEXT PRIMARY KEY, size INTEGER, modified INTEGER, generation INTEGER, hash TEXT NOT NULL, sha1_hash TEXT, redacted_hash TEXT)");}
-   public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){if(oldVersion<2)db.execSQL("ALTER TABLE hashes ADD COLUMN sha1_hash TEXT");if(oldVersion<3)db.execSQL("ALTER TABLE hashes ADD COLUMN redacted_hash TEXT");}
+  if(cache==null)cache=new SQLiteOpenHelper(c.getApplicationContext(),"original-hashes.db",null,4){
+   public void onCreate(SQLiteDatabase db){db.execSQL("CREATE TABLE hashes (uri TEXT PRIMARY KEY, size INTEGER, modified INTEGER, generation INTEGER, hash TEXT NOT NULL, sha1_hash TEXT, redacted_hash TEXT)");db.execSQL("CREATE TABLE comparison_rows (uri TEXT PRIMARY KEY, size INTEGER NOT NULL, modified INTEGER NOT NULL, generation INTEGER NOT NULL, row TEXT NOT NULL, updated INTEGER NOT NULL)");}
+   public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){if(oldVersion<2)db.execSQL("ALTER TABLE hashes ADD COLUMN sha1_hash TEXT");if(oldVersion<3)db.execSQL("ALTER TABLE hashes ADD COLUMN redacted_hash TEXT");if(oldVersion<4)db.execSQL("CREATE TABLE comparison_rows (uri TEXT PRIMARY KEY, size INTEGER NOT NULL, modified INTEGER NOT NULL, generation INTEGER NOT NULL, row TEXT NOT NULL, updated INTEGER NOT NULL)");}
   }.getWritableDatabase();return cache;
  }
  static boolean full(Context c){return granted(c,Manifest.permission.READ_MEDIA_IMAGES)&&granted(c,Manifest.permission.READ_MEDIA_VIDEO);}
@@ -100,6 +100,39 @@ final class Gallery {
    values.put("uri",row.getString("id"));values.put("size",row.getLong("size"));values.put("modified",row.getLong("modified"));values.put("generation",row.getLong("generation"));values.put("hash",quick);db.insertWithOnConflict("hashes",null,values,SQLiteDatabase.CONFLICT_REPLACE);
   }
   return redacted;
+ }
+ static boolean hasSavedComparison(Context c)throws Exception{
+  try(Cursor cur=cache(c).query("comparison_rows",new String[]{"uri"},null,null,null,null,null,"1")){return cur.moveToFirst();}
+ }
+ static void applySavedComparison(Context c,JSONArray rows)throws Exception{
+  SQLiteDatabase db=cache(c);Map<String,JSONObject> savedRows=new HashMap<>();Map<String,Long> savedTimes=new HashMap<>();
+  try(Cursor cur=db.query("comparison_rows",new String[]{"uri","size","modified","generation","row","updated"},null,null,null,null,null)){
+   while(cur.moveToNext()){
+    try{
+     String key=cur.getString(0)+"\u001f"+cur.getLong(1)+"\u001f"+cur.getLong(2)+"\u001f"+cur.getLong(3);
+     savedRows.put(key,new JSONObject(cur.getString(4)));savedTimes.put(key,cur.getLong(5));
+    }catch(Exception ignored){}
+   }
+  }
+  for(int i=0;i<rows.length();i++){
+   JSONObject row=rows.getJSONObject(i);String key=row.getString("id")+"\u001f"+row.getLong("size")+"\u001f"+row.getLong("modified")+"\u001f"+row.getLong("generation");
+   JSONObject saved=savedRows.get(key);if(saved==null)continue;
+   for(String field:new String[]{"status","provisional","matches","message","locationStripped"})if(saved.has(field))row.put(field,saved.get(field));
+   row.put("persisted",true).put("statusAsOf",savedTimes.get(key));
+  }
+ }
+ static void saveComparison(Context c,JSONArray rows,long updated,boolean fullAccess)throws Exception{
+  SQLiteDatabase db=cache(c);db.beginTransaction();
+  try{
+   if(fullAccess)db.delete("comparison_rows",null,null);
+   for(int i=0;i<rows.length();i++){
+    JSONObject row=rows.getJSONObject(i),saved=new JSONObject(row.toString());
+    for(String field:new String[]{"hash","sha1","hashError","redactedHashError","hashType","persisted","statusAsOf","version"})saved.remove(field);
+    android.content.ContentValues values=new android.content.ContentValues();values.put("uri",row.getString("id"));values.put("size",row.getLong("size"));values.put("modified",row.getLong("modified"));values.put("generation",row.getLong("generation"));values.put("row",saved.toString());values.put("updated",updated);
+    db.insertWithOnConflict("comparison_rows",null,values,SQLiteDatabase.CONFLICT_REPLACE);
+   }
+   db.setTransactionSuccessful();
+  }finally{db.endTransaction();}
  }
  static void unchanged(Context c,JSONObject row)throws Exception {
   try(Cursor cursor=c.getContentResolver().query(Uri.parse(row.getString("id")),new String[]{"_size","date_modified","generation_modified"},null,null,null)){

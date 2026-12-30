@@ -80,7 +80,7 @@ public final class MainActivity extends Activity {
     try{
      Engine.init(MainActivity.this);JSONObject body=new JSONObject(json);
      switch(operation){
-      case "status":value=Engine.call("status");value.put("job",WorkService.snapshot()).put("permissions",permissionState()).put("comparison",LiveComparison.info()).put("includeShared",includeShared());break;
+      case "status":WorkService.restoreComparison(MainActivity.this);value=Engine.call("status");value.put("job",WorkService.snapshot()).put("permissions",permissionState()).put("comparison",LiveComparison.info()).put("includeShared",includeShared());break;
       case "comparison":value=LiveComparison.updates(body.optLong("since",0));break;
       case "permissions":runOnUiThread(()->permissions());value=new JSONObject().put("ok",true);break;
       case "setShared":getSharedPreferences("gallery-settings",MODE_PRIVATE).edit().putBoolean("includeShared",body.optBoolean("enabled",false)).apply();value=new JSONObject().put("ok",true).put("includeShared",includeShared());break;

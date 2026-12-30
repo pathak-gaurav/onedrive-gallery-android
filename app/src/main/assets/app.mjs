@@ -6,6 +6,7 @@ window.nativeResult=(id,json)=>{const promise=pending.get(String(id));if(!promis
 const s={mode:'all',reports:{},queues:{all:new Map(),folder:new Map()},media:[],mediaMap:new Map(),phoneSelected:new Set(),selecting:false,page:0,folder:[],busy:false,signedIn:false,permissions:{},watching:false,authURL:'',jobHandled:'',filters:{},phoneFresh:false,streamId:0,cursor:0,liveInfo:{},phoneCards:new Map(),confirming:false};
 const filterIds=['search','min','max','type','sort','status-filter','date-from','date-to','format'];
 const node=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
+const asOf=file=>file.persisted&&file.statusAsOf?' · as of '+new Date(file.statusAsOf).toLocaleDateString(undefined,{month:'numeric',day:'numeric'}):'';
 const message=(text,error=false)=>{$('notice').textContent=text;$('notice').classList.toggle('error',error);};
 const guarded=fn=>async(...args)=>{try{await fn(...args);}catch(e){message(e.message,true);}};
 const report=()=>s.reports[s.mode];
@@ -188,7 +189,7 @@ function copyCard(file,group,reuse){
  check.setAttribute('aria-label',`${phone?'Select':'Delete'} ${phone?file.album+file.name:file.path}`);preview.setAttribute('aria-label',previewLabel());
  check.onchange=()=>{if(phone){const cached=s.phoneCards.get(file.id);if(cached)cached.key=null;if(check.checked)s.phoneSelected.add(file.id);else s.phoneSelected.delete(file.id);preview.setAttribute('aria-label',previewLabel());}else if(!selectFile(group,s.queues[s.mode],file.id,check.checked)){check.checked=false;message('Keep at least one copy in every group.',true);}card.classList.toggle('selected',check.checked);updateSelection();};
  label.append(check,document.createTextNode(phone?'Select':'Select to delete'));body.append(label);
- if(phone){const status={uploaded:file.locationStripped?'Backed up (without location)':file.provisional?'Match found · checking changes':'Already uploaded',missing:'Not uploaded',unknown:'Needs review',pending:'Checking OneDrive…',hashing:'Reading original…'}[file.status]||file.status;body.append(node('p','badge '+file.status,status));if(file.locationStripped)body.append(node('p','metadata','The OneDrive copy matches the file without location metadata. It is not enough verification for phone deletion.'));}
+ if(phone){const status={uploaded:file.locationStripped?'Backed up (without location)':file.provisional?'Match found · checking changes':'Already uploaded',missing:'Not uploaded',unknown:'Needs review',pending:'Checking OneDrive…',hashing:'Reading original…'}[file.status]||file.status;body.append(node('p','badge '+file.status,status+asOf(file)));if(file.locationStripped)body.append(node('p','metadata','The OneDrive copy matches the file without location metadata. It is not enough verification for phone deletion.'));}
  body.append(node('p','path',phone?(file.album||'')+file.name:file.path));
  const dims=file.width&&file.height?`${file.width} × ${file.height} · `:'';const date=new Date(mediaDate(file));body.append(node('div','metadata',`${bytes(file.size)} · ${dims}${file.taken?'Taken':'Modified'} ${date.toLocaleString()}${file.duration?' · '+Math.round(file.duration/1000)+' sec':''}`));
  if(!phone){const open=node('button','',file.type==='video'?'▶ Play video':'Open preview');open.onclick=openPreview;body.append(open);}
@@ -197,7 +198,7 @@ function copyCard(file,group,reuse){
  if(phone){
   const info=node('button','tile-info');
   const state=body.querySelector('.badge');
-  info.textContent=({uploaded:file.locationStripped?'No location':file.provisional?'Checking':'Backed up',missing:'Missing',pending:'Checking',hashing:'Checking',unknown:'Review'})[file.status]||file.status;
+  info.textContent=(({uploaded:file.locationStripped?'No location':file.provisional?'Checking':'Backed up',missing:'Missing',pending:'Checking',hashing:'Checking',unknown:'Review'})[file.status]||file.status)+asOf(file);
   info.classList.add(file.status);
   info.setAttribute('aria-label',state.textContent+'. Details for '+file.name);
   info.onclick=()=>detailSheet(file,body,openPreview);
@@ -275,7 +276,7 @@ async function completed(operation,result){
  if(operation!=='compare')document.getElementById('review-dialog')?.close();
  if(operation==='scan'){const mode=result.mode;s.reports[mode]={...result.report,fresh:true};s.queues[mode].clear();message(`Fresh scan complete: ${result.fileCount} files checked.`);}
  if(operation==='login'){s.selecting=false;s.mediaMap.clear();s.phoneCards.clear();s.liveInfo={};s.cursor=0;s.streamId=0;$('upload-folder').value='';$('preserve-albums').checked=false;showDestination();s.reports={};s.media=[];s.phoneFresh=false;s.phoneSelected.clear();s.queues.all.clear();s.queues.folder.clear();message('Connected to OneDrive.');$('reopen-login').hidden=true;}
- if(operation==='compare'){await drainLive(1000);s.phoneFresh=!!result.complete;message(result.fullAccess?'':'Limited gallery access. Allow all photos for a full comparison.');}
+ if(operation==='compare'){await drainLive(1000);s.phoneFresh=!!result.complete;let notice=result.fullAccess?'':'Limited gallery access. Allow all photos for a full comparison.';if(result.persistError)notice+=(notice?' ':'')+'Saved comparison status could not be updated: '+result.persistError;message(notice,!!result.persistError);}
  if(operation==='verifyPhoneDelete'){s.confirming=true;const verified=result.verified??result.count,unconfirmed=result.unconfirmed||0;message(unconfirmed?`${verified} backed-up originals verified in OneDrive. ${unconfirmed} unconfirmed files are included because you accepted the risk. Review Android’s deletion confirmation.`:`${verified} originals verified in OneDrive. Review Android’s deletion confirmation.`);try{await api('confirmPhoneDelete',{token:result.token});}catch(e){s.confirming=false;throw e;}}
  if(operation==='delete'){
   const mode=result.mode;s.queues[mode].clear();if(result.scan)s.reports[mode]={...result.scan.report,fresh:true};else if(s.reports[mode])s.reports[mode].fresh=false;
@@ -367,4 +368,11 @@ $('first').onclick=()=>showPage(0);$('previous').onclick=()=>showPage(s.page-1);
 window.appBack=()=>{const d=[...document.querySelectorAll('dialog[open]')].at(-1);if(d){if(!s.busy||d.id!=='review-dialog')d.close();return;}else if(s.mode==='folder'&&s.folder.length&&!s.busy){s.folder.pop();guarded(browse)();}else if(s.mode!=='phone')guarded(()=>changeMode('phone'))();else return 'home';};
 window.appResume=guarded(async()=>{await poll();if(!s.watching)await watch();});
 window.phoneDeleteResult=guarded(async removed=>{s.confirming=false;s.phoneSelected.clear();s.selecting=false;s.phoneFresh=false;s.rewatch=true;message(removed?'Phone copies removed. Refreshing your gallery…':'Phone deletion cancelled. Refreshing the comparison…');setBusy(true);if(!s.watching)await watch();});
-guarded(async()=>{await poll();await changeMode('phone');await watch();})();
+async function autoCompare(){
+ const state=await poll(),job=state.job||{};
+ if(!state.signedIn||!state.permissions.full||job.status==='running'||s.autoCompareStarted)return;
+ if(job.operation==='compare'&&job.status==='complete')return;
+ s.autoCompareStarted=true;
+ await start('compare');
+}
+guarded(async()=>{await poll();await changeMode('phone');await watch();await autoCompare();})();

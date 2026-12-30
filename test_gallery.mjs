@@ -53,6 +53,8 @@ test('upload and verified-removal eligibility rules',()=>{
  assert.equal(selectablePhone({status:'missing',provisional:true},'upload',true),false);
  assert.equal(selectablePhone({status:'uploaded'},'remove',true),true);
  assert.equal(selectablePhone({status:'uploaded',locationStripped:true},'remove',true),false,'redacted-location matches never authorize deletion');
+ assert.equal(selectablePhone({status:'uploaded',persisted:true},'remove',true),false,'persisted uploaded status requires a fresh comparison before deletion');
+ assert.equal(selectablePhone({status:'missing',persisted:true},'upload',true),false,'persisted missing status requires a fresh comparison before upload');
  assert.equal(selectablePhone({status:'missing'},'upload',true),true);
  for(const status of ['pending','hashing','unknown'])for(const action of ['upload','remove'])assert.equal(selectablePhone({status},action,true),false);
 });
