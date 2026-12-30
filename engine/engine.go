@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -479,53 +480,98 @@ func doScan(ctx context.Context, m M) (any, error) {
 	return M{"report": r, "fileCount": len(items), "mode": mode}, nil
 }
 func match(size int64, hash string) (M, error) {
+	return matchWithAlgorithm(size, hash, "quickxor")
+}
+func matchWithAlgorithm(size int64, hash, algorithm string) (M, error) {
+	if algorithm == "" {
+		algorithm = "quickxor"
+	}
+	if algorithm != "quickxor" && algorithm != "sha1" {
+		return nil, errors.New("Unsupported checksum algorithm")
+	}
+	if algorithm == "sha1" {
+		hash = strings.ToLower(hash)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	candidates := []Item{}
 	unknown := false
 	unresolved := false
+	needsSHA1 := false
+	sameSize := len(indexBySize[size])
 	for _, i := range indexBySize[size] {
 		if i.Unresolved {
 			unresolved = true
 			continue
 		}
-		if hash != "" && i.Hash == hash {
+		if hash != "" && (algorithm == "quickxor" && i.Hash == hash || algorithm == "sha1" && i.SHA1 == hash) {
 			candidates = append(candidates, i)
 		}
-		if i.Hash == "" {
+		if i.Hash == "" && i.SHA1 != "" {
+			needsSHA1 = true
+		}
+		if i.Hash == "" && i.SHA1 == "" {
 			unknown = true
 		}
 	}
+	result := M{"sameSize": sameSize}
 	if len(candidates) > 0 {
-		return M{"status": "uploaded", "matches": candidates}, nil
+		result["status"] = "uploaded"
+		result["matches"] = candidates
+		return result, nil
 	}
 	if hash == "" {
 		for range indexBySize[size] {
-			return M{"status": "hash"}, nil
+			result["status"] = "hash"
+			return result, nil
 		}
 	}
 	if !indexComplete {
-		return M{"status": "pending"}, nil
+		result["status"] = "pending"
+		return result, nil
 	}
 	if unresolved {
-		return M{"status": "unknown", "message": "A same-size OneDrive file has an unresolved folder location"}, nil
+		result["status"] = "unknown"
+		result["message"] = "A same-size OneDrive file has an unresolved folder location"
+		return result, nil
+	}
+	if algorithm != "sha1" && needsSHA1 {
+		result["status"] = "sha1"
+		result["message"] = "A same-size OneDrive file uses SHA-1 instead of QuickXor"
+		return result, nil
 	}
 	if unknown {
-		return M{"status": "unknown", "message": "A same-size OneDrive file has no comparable checksum"}, nil
+		result["status"] = "unknown"
+		result["message"] = "A same-size OneDrive file has no comparable checksum"
+		return result, nil
 	}
-	return M{"status": "missing"}, nil
+	result["status"] = "missing"
+	return result, nil
 }
 func hashFD(fd int64) (string, error) {
+	return hashFDAlgorithm(fd, "quickxor")
+}
+func hashFDAlgorithm(fd int64, algorithm string) (string, error) {
 	f := os.NewFile(uintptr(fd), "phone-original")
 	if f == nil {
 		return "", errors.New("Cannot open phone file")
 	}
 	defer f.Close()
-	h := quickxorhash.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	if algorithm == "" || algorithm == "quickxor" {
+		h := quickxorhash.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return "", err
+		}
+		return base64.StdEncoding.EncodeToString(h.Sum(nil)), nil
 	}
-	return base64.StdEncoding.EncodeToString(h.Sum(nil)), nil
+	if algorithm == "sha1" {
+		h := sha1.New()
+		if _, err := io.Copy(h, f); err != nil {
+			return "", err
+		}
+		return hex.EncodeToString(h.Sum(nil)), nil
+	}
+	return "", errors.New("Unsupported checksum algorithm")
 }
 func same(a, b Item) bool {
 	return a.ID == b.ID && a.Size == b.Size && hashKey(a) != "" && hashKey(a) == hashKey(b) && a.ETag == b.ETag && a.ETag != ""
@@ -893,7 +939,7 @@ func Call(operation, body string) (result string) {
 	case "scan":
 		value, err = doScan(ctx, m)
 	case "match":
-		value, err = match(num(m, "size"), str(m, "hash"))
+		value, err = matchWithAlgorithm(num(m, "size"), str(m, "hash"), str(m, "hashType"))
 	case "matchBatch":
 		matches := []M{}
 		for _, v := range list(m, "files") {
@@ -902,7 +948,7 @@ func Call(operation, body string) (result string) {
 				err = errors.New("Invalid comparison batch")
 				break
 			}
-			one, e := match(num(f, "size"), str(f, "hash"))
+			one, e := matchWithAlgorithm(num(f, "size"), str(f, "hash"), str(f, "hashType"))
 			if e != nil {
 				err = e
 				break
@@ -911,7 +957,7 @@ func Call(operation, body string) (result string) {
 		}
 		value = M{"matches": matches}
 	case "verifyMatch":
-		matched, e := match(num(m, "size"), str(m, "hash"))
+		matched, e := matchWithAlgorithm(num(m, "size"), str(m, "hash"), str(m, "hashType"))
 		if e != nil {
 			err = e
 			break
@@ -924,7 +970,17 @@ func Call(operation, body string) (result string) {
 					continue
 				}
 				i := toItem(fresh, file.Path)
-				if i.Size == num(m, "size") && i.Hash != "" && i.Hash == str(m, "hash") {
+				algorithm := str(m, "hashType")
+				if algorithm == "" {
+					algorithm = "quickxor"
+				}
+				expected := str(m, "hash")
+				cloudHash := i.Hash
+				if algorithm == "sha1" {
+					expected = strings.ToLower(expected)
+					cloudHash = i.SHA1
+				}
+				if i.Size == num(m, "size") && cloudHash != "" && cloudHash == expected {
 					valid = true
 					break
 				}
@@ -951,7 +1007,7 @@ func Call(operation, body string) (result string) {
 		}
 	case "hash":
 		var h string
-		h, err = hashFD(num(m, "fd"))
+		h, err = hashFDAlgorithm(num(m, "fd"), str(m, "algorithm"))
 		value = M{"hash": h}
 	case "delete":
 		value, err = deleteCopies(ctx, m)

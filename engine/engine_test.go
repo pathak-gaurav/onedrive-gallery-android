@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -373,5 +374,55 @@ func TestUnsafeGraphMethodsAreNeverRetried(t *testing.T) {
 		if calls != 1 {
 			t.Fatalf("%s %s was retried after an uncertain response: %d calls", tt.method, tt.u, calls)
 		}
+	}
+}
+
+func TestSha1OnlyCloudFileCanMatchAfterSecondaryHash(t *testing.T) {
+	publishIndexLocked([]Item{{ID: "sha", Size: 42, SHA1: "abc"}}, true)
+	got, err := match(42, "phone-quickxor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["status"] != "sha1" {
+		t.Fatalf("SHA-1-only same-size cloud file did not request a secondary hash: %+v", got)
+	}
+	result := Call("match", `{"size":42,"hash":"abc","hashType":"sha1"}`)
+	if !strings.Contains(result, `"status":"uploaded"`) {
+		t.Fatalf("correct SHA-1 did not match: %s", result)
+	}
+	result = Call("match", `{"size":42,"hash":"def","hashType":"sha1"}`)
+	if !strings.Contains(result, `"status":"missing"`) {
+		t.Fatalf("wrong SHA-1 did not remain missing: %s", result)
+	}
+}
+
+func TestHashOperationCanComputeSha1(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "original")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Seek(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	result := Call("hash", fmt.Sprintf(`{"fd":%d,"algorithm":"sha1"}`, duplicateTestFD(t, f)))
+	if !strings.Contains(result, "a9993e364706816aba3e25717850c26c9cd0d89d") {
+		t.Fatalf("SHA-1 hash operation returned %s", result)
+	}
+}
+
+func TestPhoneDeletionVerificationUsesMatchingSha1Algorithm(t *testing.T) {
+	publishIndexLocked([]Item{{ID: "sha", Size: 42, SHA1: "abc", ETag: "e"}}, true)
+	client = &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		return responseJSON(200, M{"id": "sha", "size": 42, "file": M{"hashes": M{"sha1Hash": "abc"}}}), nil
+	})}
+	if !strings.Contains(Call("verifyMatch", `{"size":42,"hash":"abc","hashType":"sha1"}`), `"verified":true`) {
+		t.Fatal("fresh SHA-1 cloud original could not be verified")
+	}
+	if strings.Contains(Call("verifyMatch", `{"size":42,"hash":"abc"}`), `"verified":true`) {
+		t.Fatal("SHA-1 was accepted as a QuickXor hash")
 	}
 }

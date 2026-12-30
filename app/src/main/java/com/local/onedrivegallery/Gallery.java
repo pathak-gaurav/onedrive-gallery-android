@@ -20,9 +20,9 @@ final class Gallery {
  static final Map<String,JSONObject> originals=new HashMap<>();
  private static SQLiteDatabase cache;
  private static synchronized SQLiteDatabase cache(Context c){
-  if(cache==null)cache=new SQLiteOpenHelper(c.getApplicationContext(),"original-hashes.db",null,1){
-   public void onCreate(SQLiteDatabase db){db.execSQL("CREATE TABLE hashes (uri TEXT PRIMARY KEY, size INTEGER, modified INTEGER, generation INTEGER, hash TEXT NOT NULL)");}
-   public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){}
+  if(cache==null)cache=new SQLiteOpenHelper(c.getApplicationContext(),"original-hashes.db",null,2){
+   public void onCreate(SQLiteDatabase db){db.execSQL("CREATE TABLE hashes (uri TEXT PRIMARY KEY, size INTEGER, modified INTEGER, generation INTEGER, hash TEXT NOT NULL, sha1_hash TEXT)");}
+   public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){if(oldVersion<2)db.execSQL("ALTER TABLE hashes ADD COLUMN sha1_hash TEXT");}
   }.getWritableDatabase();return cache;
  }
  static boolean full(Context c){return granted(c,Manifest.permission.READ_MEDIA_IMAGES)&&granted(c,Manifest.permission.READ_MEDIA_VIDEO);}
@@ -53,11 +53,12 @@ final class Gallery {
   if(!Gallery.granted(c,Manifest.permission.ACCESS_MEDIA_LOCATION)&&row.getString("type").equals("image"))throw new Exception("Allow access to original photo metadata to compare original bytes accurately");
   return c.getContentResolver().openFileDescriptor(MediaStore.setRequireOriginal(uri),"r");
  }
- static String hash(Context c,JSONObject row)throws Exception{
+ static String hash(Context c,JSONObject row)throws Exception{return hash(c,row,"quickxor");}
+ static String hash(Context c,JSONObject row,String algorithm)throws Exception{
   try(ParcelFileDescriptor fd=original(c,row)){
    if(fd==null)throw new Exception("The local original is unavailable");
    int nativeFd=ParcelFileDescriptor.dup(fd.getFileDescriptor()).detachFd();
-   return Engine.call("hash",new JSONObject().put("fd",nativeFd)).getString("hash");
+   return Engine.call("hash",new JSONObject().put("fd",nativeFd).put("algorithm",algorithm)).getString("hash");
   }
  }
  static String cachedHash(Context c,JSONObject row)throws Exception{
@@ -66,6 +67,18 @@ final class Gallery {
    if(cur.moveToFirst())return cur.getString(0);
   }
   String hash=hash(c,row);unchanged(c,row);android.content.ContentValues values=new android.content.ContentValues();values.put("uri",row.getString("id"));values.put("size",row.getLong("size"));values.put("modified",row.getLong("modified"));values.put("generation",row.getLong("generation"));values.put("hash",hash);db.insertWithOnConflict("hashes",null,values,SQLiteDatabase.CONFLICT_REPLACE);return hash;
+ }
+ static String cachedSHA1(Context c,JSONObject row)throws Exception{
+  unchanged(c,row);SQLiteDatabase db=cache(c);String[] key={row.getString("id"),String.valueOf(row.getLong("size")),String.valueOf(row.getLong("modified")),String.valueOf(row.getLong("generation"))};
+  try(Cursor cur=db.query("hashes",new String[]{"sha1_hash"},"uri=? AND size=? AND modified=? AND generation=?",key,null,null,null)){
+   if(cur.moveToFirst()&&!cur.isNull(0))return cur.getString(0);
+  }
+  String sha1=hash(c,row,"sha1");unchanged(c,row);android.content.ContentValues values=new android.content.ContentValues();values.put("sha1_hash",sha1);
+  if(db.update("hashes",values,"uri=? AND size=? AND modified=? AND generation=?",key)==0){
+   String quick=row.optString("hash");if(quick.isEmpty())quick=cachedHash(c,row);
+   values.put("uri",row.getString("id"));values.put("size",row.getLong("size"));values.put("modified",row.getLong("modified"));values.put("generation",row.getLong("generation"));values.put("hash",quick);db.insertWithOnConflict("hashes",null,values,SQLiteDatabase.CONFLICT_REPLACE);
+  }
+  return sha1;
  }
  static void unchanged(Context c,JSONObject row)throws Exception {
   try(Cursor cursor=c.getContentResolver().query(Uri.parse(row.getString("id")),new String[]{"_size","date_modified","generation_modified"},null,null,null)){
