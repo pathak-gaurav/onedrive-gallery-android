@@ -1096,6 +1096,10 @@ func Call(operation, body string) (result string) {
 		indexComplete = false
 		mu.Unlock()
 		value = M{"ok": true}
+	case "indexState":
+		mu.Lock()
+		value = M{"version": indexVersion, "complete": indexComplete}
+		mu.Unlock()
 	case "folders":
 		var entries []M
 		entries, err = children(ctx, str(m, "id"))

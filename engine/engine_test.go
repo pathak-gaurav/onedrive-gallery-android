@@ -56,6 +56,28 @@ func TestMatchRequiresCompleteIndexAndHandlesMissingHashes(t *testing.T) {
 		t.Fatal("Missing cloud checksum treated as missing upload")
 	}
 }
+func TestIndexStateOperationReportsVersionAndCompletion(t *testing.T) {
+	mu.Lock()
+	baseline := indexVersion
+	publishIndexLocked(fixture(), false)
+	mu.Unlock()
+	var state M
+	if err := json.Unmarshal([]byte(Call("indexState", "{}")), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state["version"] != float64(baseline+1) || state["complete"] != false {
+		t.Fatalf("unexpected incomplete index state: %+v", state)
+	}
+	mu.Lock()
+	publishIndexLocked(fixture(), true)
+	mu.Unlock()
+	if err := json.Unmarshal([]byte(Call("indexState", "{}")), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state["version"] != float64(baseline+2) || state["complete"] != true {
+		t.Fatalf("unexpected complete index state: %+v", state)
+	}
+}
 func TestQuickXorOriginalFDAndEncoding(t *testing.T) {
 	data, _ := base64.StdEncoding.DecodeString("jRRDVA==")
 	f, err := os.CreateTemp(t.TempDir(), "original")
