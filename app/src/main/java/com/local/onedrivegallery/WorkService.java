@@ -69,60 +69,111 @@ public final class WorkService extends Service {
  JSONObject compare(boolean refresh)throws Exception{
   progress("Reading local photos and videos…",0,0);JSONArray rows=Gallery.media(this);boolean full=Gallery.full(this);Gallery.applySavedComparison(this,rows);LiveComparison.begin(rows,full);
   Engine.call("invalidateIndex");ExecutorService cloudWorker=Executors.newSingleThreadExecutor();java.util.concurrent.Future<JSONObject> cloud=cloudWorker.submit(()->Engine.call("scan",scanBody(new JSONObject().put("mode","all"))));long seen=-1;
+  HashQueue hashing=new HashQueue();java.util.Map<String,Long> matchedVersions=new java.util.HashMap<>();boolean cloudChecked=false,finalPass=false;
   try{
    while(true){
-    if(stopped){Engine.call("cancel");throw new Exception("Paused. Continue comparison to resume the saved cloud scan.");}
-    boolean done=cloud.isDone();JSONObject cloudState=Engine.call("status");long version=cloudState.optLong("indexVersion");
-    if(version!=seen||done){
-     seen=version;boolean finalPass=done&&cloudState.optBoolean("indexComplete");
-     for(int start=0;start<rows.length();start+=200){
-      if(stopped)throw new Exception("Paused. Continue comparison to resume.");JSONArray descriptors=new JSONArray();int end=Math.min(rows.length(),start+200);
-      for(int i=start;i<end;i++){JSONObject row=rows.getJSONObject(i);descriptors.put(new JSONObject().put("size",row.getLong("size")).put("hash",row.optString("hash")));}
-      JSONArray matches=Engine.call("matchBatch",new JSONObject().put("files",descriptors)).getJSONArray("matches");
-      for(int i=start;i<end;i++){
-       JSONObject row=rows.getJSONObject(i),match=matches.getJSONObject(i-start);row.remove("message");
-       try{
-        row.remove("hashType");row.remove("locationStripped");row.remove("persisted");row.remove("statusAsOf");
-        if(match.getString("status").equals("hash")){
-         if(row.has("hashError"))throw new Exception(row.getString("hashError"));
-         row.put("status","hashing").put("provisional",true);LiveComparison.publish(row);progress("Checking original: "+row.getString("name"),i,rows.length());
-         try{row.put("hash",Gallery.cachedHash(this,row));}catch(Exception e){row.put("hashError",e.getMessage());throw e;}
-         match=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",row.getString("hash")).put("hashType","quickxor"));
-        }
-        if(match.getString("status").equals("sha1")){
-         row.put("status","hashing").put("provisional",true);LiveComparison.publish(row);progress("Checking SHA-1 original: "+row.getString("name"),i,rows.length());
-         try{row.put("sha1",Gallery.cachedSHA1(this,row));}catch(Exception e){row.put("hashError",e.getMessage());throw e;}
-         match=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",row.getString("sha1")).put("hashType","sha1"));
-         if(match.getString("status").equals("uploaded"))row.put("hashType","sha1");
-        }
-        if(!match.getString("status").equals("uploaded")&&match.optInt("sameSize")>0){
-         row.put("status","hashing").put("provisional",true);LiveComparison.publish(row);progress("Checking original without location metadata: "+row.getString("name"),i,rows.length());
-         try{
-          String redacted=Gallery.cachedRedactedHash(this,row);
-          JSONObject redactedMatch=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",redacted).put("hashType","quickxor"));
-          if(redactedMatch.getString("status").equals("uploaded")){match=redactedMatch;row.put("locationStripped",true);}
-         }catch(Exception e){row.put("redactedHashError",e.getMessage());throw e;}
-        }
-        if(match.getString("status").equals("uploaded")&&!row.has("hashType")&&!row.optBoolean("locationStripped"))row.put("hashType","quickxor");
-        row.put("status",match.getString("status")).put("matches",match.optJSONArray("matches")==null?new JSONArray():match.getJSONArray("matches")).put("provisional",!finalPass);
-        if(match.has("message"))row.put("message",match.getString("message"));
-       }catch(Exception e){row.put("status","unknown").put("message",e.getMessage()).put("provisional",!finalPass);}
-       LiveComparison.publish(row);
-      }
-      JSONObject info=LiveComparison.info();progress(finalPass?"Finishing comparison…":"Comparing while OneDrive metadata arrives…",info.getJSONObject("counts").optInt("uploaded"),rows.length());
-     }
-     if(done){
-      try{cloud.get();}catch(java.util.concurrent.ExecutionException e){throw new Exception(e.getCause().getMessage());}
-      if(!finalPass)throw new Exception("Cloud refresh did not finish. Results remain provisional.");
-      LiveComparison.finish(true);progress("Comparison complete",rows.length(),rows.length());
-      long comparedAt=System.currentTimeMillis();JSONObject finished=LiveComparison.info().put("streamed",true).put("comparedAt",comparedAt);
-      try{Gallery.saveComparison(this,rows,comparedAt,full);}catch(Exception e){finished.put("persistError",e.getMessage());}
-      return finished;
-     }
+    if(stopped)throw new Exception("Comparison stopped");
+    boolean done=cloud.isDone();JSONObject index=Engine.call("indexState");long scanVersion=index.getLong("version");
+    if(!finalPass&&scanVersion!=seen){seen=scanVersion;cheapMatchPass(rows,scanVersion,false,hashing,matchedVersions);}
+    if(done&&!cloudChecked){
+     try{cloud.get();}catch(java.util.concurrent.ExecutionException e){throw new Exception(e.getCause().getMessage());}
+     cloudChecked=true;
     }
-    Thread.sleep(350);
+    if(cloudChecked&&!finalPass){finalPass=true;cheapMatchPass(rows,seen,true,hashing,matchedVersions);}
+    if(!hashing.empty()){
+     if(stopped)throw new Exception("Comparison stopped");
+     JSONObject row=hashing.poll();progress("Checking originals "+hashing.done+" of "+hashing.total+": "+row.getString("name"),hashing.done,hashing.total);
+     processHashRow(row,finalPass);hashing.processed(row);progress("Checking originals "+hashing.done+" of "+hashing.total,hashing.done,hashing.total);
+     continue;
+    }
+    if(finalPass){
+     LiveComparison.finish(true);progress("Comparison complete",rows.length(),rows.length());
+     long comparedAt=System.currentTimeMillis();JSONObject finished=LiveComparison.info().put("streamed",true).put("comparedAt",comparedAt);
+     try{Gallery.saveComparison(this,rows,comparedAt,full);}catch(Exception e){finished.put("persistError",e.getMessage());}
+     return finished;
+    }
+    JSONObject info=LiveComparison.info();progress("Comparing while OneDrive metadata arrives…",info.getJSONObject("counts").optInt("uploaded"),rows.length());
+    Thread.sleep(100);
    }
   }finally{if(!cloud.isDone()){Engine.call("cancel");try{cloud.get(10,java.util.concurrent.TimeUnit.SECONDS);}catch(Exception ignored){}}cloudWorker.shutdown();}
+ }
+ private void cheapMatchPass(JSONArray rows,long scanVersion,boolean finalPass,HashQueue hashing,java.util.Map<String,Long> matchedVersions)throws Exception{
+  for(int start=0;start<rows.length();start+=200){
+   java.util.ArrayList<JSONObject> batchRows=new java.util.ArrayList<>();JSONArray files=new JSONArray();
+   for(int i=start;i<Math.min(rows.length(),start+200);i++){
+    JSONObject row=rows.getJSONObject(i);String id=row.getString("id");
+    if(!finalPass){
+     if("uploaded".equals(row.optString("status"))&&!row.optBoolean("persisted"))continue;
+     if(scanVersion==matchedVersions.getOrDefault(id,Long.MIN_VALUE))continue;
+    }
+    batchRows.add(row);files.put(new JSONObject().put("size",row.getLong("size")).put("hash",row.optString("hash")).put("hashType",row.optString("hashType","quickxor")));
+   }
+   if(batchRows.isEmpty())continue;
+   JSONArray matches=Engine.call("matchBatch",new JSONObject().put("files",files)).getJSONArray("matches");
+   for(int i=0;i<batchRows.size();i++){
+    JSONObject row=batchRows.get(i),match=matches.getJSONObject(i);String algorithm=row.optString("hashType","quickxor");
+    row.remove("message");row.remove("hashType");row.remove("locationStripped");row.remove("persisted");row.remove("statusAsOf");
+    if(row.has("hashError"))row.put("status","unknown").put("message",row.getString("hashError")).put("matches",new JSONArray()).put("provisional",!finalPass);
+    else if(needsHashWork(match,finalPass)){
+     hashing.offer(row);row.put("status","hashing").put("matches",new JSONArray()).put("provisional",true);
+    }else{
+     hashing.remove(row);applyMatch(row,match,finalPass,algorithm);
+    }
+    matchedVersions.put(row.getString("id"),scanVersion);LiveComparison.publish(row);
+   }
+  }
+ }
+ private static boolean needsHashWork(JSONObject match,boolean finalPass){
+  String status=match.optString("status");
+  return "hash".equals(status)||"sha1".equals(status)||(finalPass&&!"uploaded".equals(status)&&match.optInt("sameSize")>0);
+ }
+ private void processHashRow(JSONObject row,boolean finalPass)throws Exception{
+  row.remove("message");row.remove("hashType");row.remove("locationStripped");row.remove("persisted");row.remove("statusAsOf");
+  row.put("status","hashing").put("matches",new JSONArray()).put("provisional",true);LiveComparison.publish(row);
+  String algorithm="quickxor";
+  try{
+   if(row.has("hashError"))throw new Exception(row.getString("hashError"));
+   if(row.optString("hash").isEmpty()){
+    try{row.put("hash",Gallery.cachedHash(this,row));}catch(Exception e){row.put("hashError",e.getMessage());throw e;}
+   }
+   JSONObject match=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",row.getString("hash")).put("hashType","quickxor"));
+   if(match.getString("status").equals("sha1")){
+    if(row.optString("sha1").isEmpty()){
+     try{row.put("sha1",Gallery.cachedSHA1(this,row));}catch(Exception e){row.put("hashError",e.getMessage());throw e;}
+    }
+    JSONObject sha1Match=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",row.getString("sha1")).put("hashType","sha1"));
+    match=sha1Match;if(sha1Match.getString("status").equals("uploaded"))algorithm="sha1";
+   }
+   if(finalPass&&!match.getString("status").equals("uploaded")&&match.optInt("sameSize")>0){
+    try{
+     String redacted=Gallery.cachedRedactedHash(this,row);
+     JSONObject redactedMatch=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",redacted).put("hashType","quickxor"));
+     if(redactedMatch.getString("status").equals("uploaded")){match=redactedMatch;algorithm="";row.put("locationStripped",true);}
+    }catch(Exception e){row.put("redactedHashError",e.getMessage());}
+   }
+   applyMatch(row,match,finalPass,algorithm);
+  }catch(Exception e){row.put("status","unknown").put("message",e.getMessage()).put("provisional",!finalPass);}
+  LiveComparison.publish(row);
+ }
+ private static void applyMatch(JSONObject row,JSONObject match,boolean finalPass,String algorithm)throws Exception{
+  row.put("status",match.getString("status")).put("matches",match.optJSONArray("matches")==null?new JSONArray():match.getJSONArray("matches")).put("provisional",!finalPass);
+  if(match.has("message"))row.put("message",match.getString("message"));
+  if("uploaded".equals(row.optString("status"))&&!row.optBoolean("locationStripped"))row.put("hashType",algorithm);
+ }
+ private static final class HashQueue {
+  final java.util.PriorityQueue<JSONObject> rows=new java.util.PriorityQueue<>((a,b)->{
+   int size=Long.compare(a.optLong("size"),b.optLong("size"));return size!=0?size:a.optString("id").compareTo(b.optString("id"));
+  });
+  final java.util.Set<String> queued=new java.util.HashSet<>(),everQueued=new java.util.HashSet<>(),processedRows=new java.util.HashSet<>();
+  int total,done;
+  boolean offer(JSONObject row){
+   String id=row.optString("id");if(!queued.add(id))return false;
+   rows.add(row);if(everQueued.add(id))total++;return true;
+  }
+  boolean remove(JSONObject row){String id=row.optString("id");boolean was=queued.remove(id);if(was)rows.remove(row);return was;}
+  JSONObject poll(){JSONObject row=rows.poll();if(row!=null)queued.remove(row.optString("id"));return row;}
+  void processed(JSONObject row){if(processedRows.add(row.optString("id")))done++;}
+  boolean empty(){return rows.isEmpty();}
  }
  private static boolean exactBackup(JSONObject row){return "uploaded".equals(row.optString("status"))&&!row.optBoolean("locationStripped")&&!row.optBoolean("persisted");}
  JSONObject verifyPhoneDelete(JSONObject body)throws Exception{
