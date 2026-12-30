@@ -85,7 +85,7 @@ input[type=checkbox]{width:23px;height:23px;min-height:0;margin:0;accent-color:v
 .selected img{transform:scale(.9);border-radius:9px}
 .tile-info{display:flex;justify-content:space-between;width:100%;background:var(--paper);border-radius:0;padding:6px 9px;color:var(--sub);font-size:12px;min-height:44px;gap:2px}
 .tile-info:after{content:"•••";color:var(--sub);letter-spacing:1px;font-size:10px}
-.uploaded{color:var(--good)}.missing,.unknown{color:var(--warn)}.pending,.hashing{color:var(--blue)}
+.uploaded{color:var(--good)}.missing,.unknown{color:var(--warn)}.possible{color:#6f4aa8}.pending,.hashing{color:var(--blue)}
 .group{padding-block:14px;border-top:1px solid var(--line)}
 .group-heading{flex-wrap:wrap;gap:5px;margin-bottom:10px;overflow-wrap:anywhere}
 .group-heading span,.metadata{font-size:12px;color:var(--sub)}
@@ -148,6 +148,7 @@ dialog h2:focus{outline:none}
 .tile-status{position:absolute;top:6px;right:6px;width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:700;line-height:1;color:#fff;pointer-events:none;box-shadow:0 1px 4px #00000073}
 .tile-status.uploaded{background:#116547e0}
 .tile-status.missing{background:#913d08e0}
+.tile-status.possible{background:#6f4aa8e0}
 .tile-status.unknown{background:#53657ce0}
 .tile-status.pending,.tile-status.hashing{background:#164db8d9}
 .tile-status.pending::before,.tile-status.hashing::before{content:"";width:12px;height:12px;border-radius:50%;border:2.5px solid #ffffff59;border-top-color:#fff;animation:tile-spin 1s linear infinite}

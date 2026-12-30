@@ -73,6 +73,7 @@ var client *http.Client
 var login = M{"status": "idle"}
 var reports = map[string]report{}
 var index []Item
+var indexByName = map[string][]Item{}
 var indexComplete bool
 var canceled atomic.Bool
 var initialized bool
@@ -545,6 +546,9 @@ func match(size int64, hash string) (M, error) {
 	return matchWithAlgorithm(size, hash, "quickxor")
 }
 func matchWithAlgorithm(size int64, hash, algorithm string) (M, error) {
+	return matchPhoneFacts(size, hash, algorithm, "", 0, 0, 0)
+}
+func matchPhoneFacts(size int64, hash, algorithm, name string, taken int64, width, height int) (M, error) {
 	if algorithm == "" {
 		algorithm = "quickxor"
 	}
@@ -607,8 +611,41 @@ func matchWithAlgorithm(size int64, hash, algorithm string) (M, error) {
 		result["message"] = "A same-size OneDrive file has no comparable checksum"
 		return result, nil
 	}
+	if possible := possibleMatchesLocked(name, taken, width, height); len(possible) > 0 {
+		result["status"] = "possible"
+		result["possible"] = possible
+		result["message"] = "A same-name OneDrive copy has matching capture details but different bytes"
+		return result, nil
+	}
 	result["status"] = "missing"
 	return result, nil
+}
+
+func possibleMatchesLocked(name string, taken int64, width, height int) []Item {
+	if name == "" {
+		return nil
+	}
+	possible := []Item{}
+	for _, item := range indexByName[strings.ToLower(name)] {
+		sameTime := false
+		if taken > 0 && item.Taken != "" {
+			if cloudTaken, err := time.Parse(time.RFC3339Nano, item.Taken); err == nil {
+				difference := cloudTaken.UnixMilli() - taken
+				if difference < 0 {
+					difference = -difference
+				}
+				sameTime = difference <= 2000
+			}
+		}
+		sameDimensions := width > 0 && height > 0 && item.Width == width && item.Height == height
+		if sameTime || sameDimensions {
+			possible = append(possible, item)
+			if len(possible) >= 10 {
+				break
+			}
+		}
+	}
+	return possible
 }
 
 type cloudMatchExplanation struct {
@@ -1001,6 +1038,7 @@ func upload(ctx context.Context, m M) (any, error) {
 	mu.Lock()
 	index = append(index, uploaded)
 	indexBySize[uploaded.Size] = append(indexBySize[uploaded.Size], uploaded)
+	indexByName[strings.ToLower(uploaded.Name)] = append(indexByName[strings.ToLower(uploaded.Name)], uploaded)
 	indexVersion++
 	mu.Unlock()
 	if uploaded.Size != size || uploaded.Hash != expected {
@@ -1075,7 +1113,7 @@ func Call(operation, body string) (result string) {
 	case "explainMatch":
 		value, err = explainMatch(m)
 	case "match":
-		value, err = matchWithAlgorithm(num(m, "size"), str(m, "hash"), str(m, "hashType"))
+		value, err = matchPhoneFacts(num(m, "size"), str(m, "hash"), str(m, "hashType"), str(m, "name"), num(m, "taken"), int(num(m, "width")), int(num(m, "height")))
 	case "matchBatch":
 		matches := []M{}
 		for _, v := range list(m, "files") {
@@ -1084,7 +1122,7 @@ func Call(operation, body string) (result string) {
 				err = errors.New("Invalid comparison batch")
 				break
 			}
-			one, e := matchWithAlgorithm(num(f, "size"), str(f, "hash"), str(f, "hashType"))
+			one, e := matchPhoneFacts(num(f, "size"), str(f, "hash"), str(f, "hashType"), str(f, "name"), num(f, "taken"), int(num(f, "width")), int(num(f, "height")))
 			if e != nil {
 				err = e
 				break

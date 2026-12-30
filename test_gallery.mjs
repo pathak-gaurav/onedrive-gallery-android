@@ -63,7 +63,7 @@ test('upload and verified-removal eligibility rules',()=>{
  assert.equal(selectablePhone({status:'uploaded',persisted:true},'remove',true),false,'persisted uploaded status requires a fresh comparison before deletion');
  assert.equal(selectablePhone({status:'missing',persisted:true},'upload',true),false,'persisted missing status requires a fresh comparison before upload');
  assert.equal(selectablePhone({status:'missing'},'upload',true),true);
- for(const status of ['pending','hashing','unknown'])for(const action of ['upload','remove'])assert.equal(selectablePhone({status},action,true),false);
+ for(const status of ['pending','hashing','unknown','possible'])for(const action of ['upload','remove'])assert.equal(selectablePhone({status},action,true),false);
 });
 test('mixed phone selections expose uploadable, backed-up and unconfirmed counts',()=>{
  const breakdown=phoneSelectionBreakdown(rows,new Set(['a','b','c']),true);
@@ -74,6 +74,12 @@ test('mixed phone selections expose uploadable, backed-up and unconfirmed counts
  assert.equal(phoneSelectionBreakdown(rows,new Set(['a']),false).uploadable.length,0);
  assert.equal(phoneSelectionBreakdown(rows,new Set(['missing-id']),true).files.length,0);
 });
+test('possible matches have their own phone filter',()=>{
+ const rows=[{id:'a',name:'a.jpg',size:1,status:'possible',modified:1},{id:'b',name:'b.jpg',size:1,status:'missing',modified:1}];
+ assert.deepEqual(filterPhone(rows,{...f,'status-filter':'possible'}).map(row=>row.id),['a']);
+ assert.deepEqual(filterPhone(rows,{...f,'status-filter':'missing'}).map(row=>row.id),['b']);
+});
+
 test('checking filter includes pending originals and actively hashing originals',()=>{
  assert.equal(filterPhone([{...rows[0],status:'pending'},{...rows[1],status:'hashing'},{...rows[2],status:'uploaded'}],{...f,'status-filter':'pending'}).length,2);
 });

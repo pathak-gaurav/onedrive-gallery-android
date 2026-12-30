@@ -694,8 +694,10 @@ func publishIndexLocked(items []Item, complete bool) {
 	index = items
 	indexComplete = complete
 	indexBySize = make(map[int64][]Item)
+	indexByName = make(map[string][]Item)
 	for _, i := range items {
 		indexBySize[i.Size] = append(indexBySize[i.Size], i)
+		indexByName[strings.ToLower(i.Name)] = append(indexByName[strings.ToLower(i.Name)], i)
 	}
 	indexVersion++
 }

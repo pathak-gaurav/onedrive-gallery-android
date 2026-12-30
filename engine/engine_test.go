@@ -396,6 +396,31 @@ func TestSha1OnlyCloudFileCanMatchAfterSecondaryHash(t *testing.T) {
 	}
 }
 
+func TestPossibleMatchUsesSameNameWithDimensionsOrCaptureTime(t *testing.T) {
+	taken := time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC)
+	publishIndexLocked([]Item{
+		{ID: "dimensions", Name: "photo.jpg", Size: 90, Hash: "different", Path: "Backup/photo.jpg", Width: 4000, Height: 3000},
+		{ID: "capture", Name: "clip.mp4", Size: 90, Hash: "different", Path: "Backup/clip.mp4", Taken: taken.Format(time.RFC3339)},
+	}, true)
+	body := fmt.Sprintf(`{"files":[{"size":42,"hash":"phone","hashType":"quickxor","name":"photo.jpg","width":4000,"height":3000},{"size":42,"hash":"phone","hashType":"quickxor","name":"clip.mp4","taken":%d}]}`, taken.UnixMilli())
+	result := Call("matchBatch", body)
+	if !strings.Contains(result, `"status":"possible"`) || !strings.Contains(result, "Backup/photo.jpg") || !strings.Contains(result, "Backup/clip.mp4") {
+		t.Fatalf("same-name capture/dimension copies were not possible matches: %s", result)
+	}
+	if strings.Contains(result, `"status":"uploaded"`) {
+		t.Fatalf("possible matches must never count as exact backups: %s", result)
+	}
+}
+
+func TestPossibleMatchRequiresSameName(t *testing.T) {
+	publishIndexLocked([]Item{{ID: "other", Name: "other.jpg", Size: 90, Hash: "different", Width: 4000, Height: 3000}}, true)
+	body := `{"files":[{"size":42,"hash":"phone","hashType":"quickxor","name":"photo.jpg","width":4000,"height":3000}]}`
+	result := Call("matchBatch", body)
+	if strings.Contains(result, `"status":"possible"`) {
+		t.Fatalf("dimensions alone without the same name became a possible match: %s", result)
+	}
+}
+
 func TestHashOperationCanComputeSha1(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "original")
 	if err != nil {

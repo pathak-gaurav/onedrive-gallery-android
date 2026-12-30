@@ -106,7 +106,7 @@ public final class WorkService extends Service {
      if("uploaded".equals(row.optString("status"))&&!row.optBoolean("persisted"))continue;
      if(scanVersion==matchedVersions.getOrDefault(id,Long.MIN_VALUE))continue;
     }
-    batchRows.add(row);files.put(new JSONObject().put("size",row.getLong("size")).put("hash",row.optString("hash")).put("hashType",row.optString("hashType","quickxor")));
+    batchRows.add(row);files.put(new JSONObject().put("size",row.getLong("size")).put("hash",row.optString("hash")).put("hashType",row.optString("hashType","quickxor")).put("name",row.optString("name")).put("taken",row.optLong("taken")).put("width",row.optInt("width")).put("height",row.optInt("height")));
    }
    if(batchRows.isEmpty())continue;
    JSONArray matches=Engine.call("matchBatch",new JSONObject().put("files",files)).getJSONArray("matches");
@@ -136,24 +136,27 @@ public final class WorkService extends Service {
    if(row.optString("hash").isEmpty()){
     try{row.put("hash",Gallery.cachedHash(this,row));}catch(Exception e){row.put("hashError",e.getMessage());throw e;}
    }
-   JSONObject match=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",row.getString("hash")).put("hashType","quickxor"));
+   JSONObject match=Engine.call("match",matchRequest(row,row.getString("hash"),"quickxor"));
    if(match.getString("status").equals("sha1")){
     if(row.optString("sha1").isEmpty()){
      try{row.put("sha1",Gallery.cachedSHA1(this,row));}catch(Exception e){row.put("hashError",e.getMessage());throw e;}
     }
-    JSONObject sha1Match=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",row.getString("sha1")).put("hashType","sha1"));
+    JSONObject sha1Match=Engine.call("match",matchRequest(row,row.getString("sha1"),"sha1"));
     match=sha1Match;if(sha1Match.getString("status").equals("uploaded"))algorithm="sha1";
    }
    if(finalPass&&!match.getString("status").equals("uploaded")&&match.optInt("sameSize")>0){
     try{
      String redacted=Gallery.cachedRedactedHash(this,row);
-     JSONObject redactedMatch=Engine.call("match",new JSONObject().put("size",row.getLong("size")).put("hash",redacted).put("hashType","quickxor"));
+     JSONObject redactedMatch=Engine.call("match",matchRequest(row,redacted,"quickxor"));
      if(redactedMatch.getString("status").equals("uploaded")){match=redactedMatch;algorithm="";row.put("locationStripped",true);}
     }catch(Exception e){row.put("redactedHashError",e.getMessage());}
    }
    applyMatch(row,match,finalPass,algorithm);
   }catch(Exception e){row.put("status","unknown").put("message",e.getMessage()).put("provisional",!finalPass);}
   LiveComparison.publish(row);
+ }
+ private static JSONObject matchRequest(JSONObject row,String hash,String algorithm)throws Exception{
+  return new JSONObject().put("size",row.getLong("size")).put("hash",hash).put("hashType",algorithm).put("name",row.optString("name")).put("taken",row.optLong("taken")).put("width",row.optInt("width")).put("height",row.optInt("height"));
  }
  private static void applyMatch(JSONObject row,JSONObject match,boolean finalPass,String algorithm)throws Exception{
   row.put("status",match.getString("status")).put("matches",match.optJSONArray("matches")==null?new JSONArray():match.getJSONArray("matches")).put("provisional",!finalPass);

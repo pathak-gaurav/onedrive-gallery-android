@@ -117,7 +117,7 @@ final class Gallery {
   for(int i=0;i<rows.length();i++){
    JSONObject row=rows.getJSONObject(i);String key=row.getString("id")+"\u001f"+row.getLong("size")+"\u001f"+row.getLong("modified")+"\u001f"+row.getLong("generation");
    JSONObject saved=savedRows.get(key);if(saved==null)continue;
-   for(String field:new String[]{"status","provisional","matches","message","locationStripped"})if(saved.has(field))row.put(field,saved.get(field));
+   for(String field:new String[]{"status","provisional","matches","possible","message","locationStripped"})if(saved.has(field))row.put(field,saved.get(field));
    row.put("persisted",true).put("statusAsOf",savedTimes.get(key));
   }
  }
