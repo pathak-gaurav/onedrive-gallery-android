@@ -126,7 +126,7 @@ public final class WorkService extends Service {
  }
  private static boolean needsHashWork(JSONObject match,boolean finalPass){
   String status=match.optString("status");
-  return "hash".equals(status)||"sha1".equals(status)||(finalPass&&!"uploaded".equals(status)&&match.optInt("sameSize")>0);
+  return "hash".equals(status)||"sha1".equals(status)||(finalPass&&!"uploaded".equals(status)&&(match.optInt("sameSize")>0||match.optInt("sameName")>0));
  }
  private void processHashRow(JSONObject row,boolean finalPass)throws Exception{
   row.remove("message");row.remove("hashType");row.remove("locationStripped");row.remove("persisted");row.remove("statusAsOf");
@@ -145,10 +145,10 @@ public final class WorkService extends Service {
     JSONObject sha1Match=Engine.call("match",matchRequest(row,row.getString("sha1"),"sha1"));
     match=sha1Match;if(sha1Match.getString("status").equals("uploaded"))algorithm="sha1";
    }
-   if(finalPass&&!match.getString("status").equals("uploaded")&&match.optInt("sameSize")>0){
+   if(finalPass&&!match.getString("status").equals("uploaded")&&(match.optInt("sameSize")>0||match.optInt("sameName")>0)){
     try{
-     String redacted=Gallery.cachedRedactedHash(this,row);
-     JSONObject redactedMatch=Engine.call("match",matchRequest(row,redacted,"quickxor"));
+     JSONObject redacted=Gallery.cachedRedactedHash(this,row);
+     JSONObject redactedMatch=Engine.call("match",matchRequest(row,redacted.getString("hash"),"quickxor",redacted.getLong("size")));
      if(redactedMatch.getString("status").equals("uploaded")){match=redactedMatch;algorithm="";row.put("locationStripped",true);}
     }catch(Exception e){row.put("redactedHashError",e.getMessage());}
    }
@@ -156,8 +156,9 @@ public final class WorkService extends Service {
   }catch(Exception e){row.put("status","unknown").put("message",e.getMessage()).put("provisional",!finalPass);}
   LiveComparison.publish(row);
  }
- private static JSONObject matchRequest(JSONObject row,String hash,String algorithm)throws Exception{
-  return new JSONObject().put("size",row.getLong("size")).put("hash",hash).put("hashType",algorithm).put("name",row.optString("name")).put("taken",row.optLong("taken")).put("width",row.optInt("width")).put("height",row.optInt("height"));
+ private static JSONObject matchRequest(JSONObject row,String hash,String algorithm)throws Exception{return matchRequest(row,hash,algorithm,row.getLong("size"));}
+ private static JSONObject matchRequest(JSONObject row,String hash,String algorithm,long size)throws Exception{
+  return new JSONObject().put("size",size).put("hash",hash).put("hashType",algorithm).put("name",row.optString("name")).put("taken",row.optLong("taken")).put("width",row.optInt("width")).put("height",row.optInt("height"));
  }
  private static void applyMatch(JSONObject row,JSONObject match,boolean finalPass,String algorithm)throws Exception{
   row.put("status",match.getString("status")).put("matches",match.optJSONArray("matches")==null?new JSONArray():match.getJSONArray("matches")).put("provisional",!finalPass);
@@ -198,7 +199,7 @@ public final class WorkService extends Service {
  JSONObject upload(JSONObject body)throws Exception{
   JSONArray ids=body.getJSONArray("ids");if(ids.length()==0)throw new Exception("Select missing files first");String target=body.getString("destination");
   for(int i=0;i<ids.length();i++){JSONObject row=Gallery.known(ids.getString(i));if(row.optBoolean("persisted")||row.optBoolean("provisional")||!row.getString("status").equals("missing"))throw new Exception("Only freshly confirmed missing files can be uploaded");}
-  progress("Refreshing OneDrive before uploading…",0,ids.length());Engine.call("scan",new JSONObject().put("mode","all"));JSONArray outcomes=new JSONArray();
+  progress("Refreshing OneDrive before uploading…",0,ids.length());Engine.call("scan",scanBody(new JSONObject().put("mode","all")));JSONArray outcomes=new JSONArray();
   for(int i=0;i<ids.length();i++){
    if(stopped)break;JSONObject row=Gallery.known(ids.getString(i));progress("Uploading "+(i+1)+" of "+ids.length()+": "+row.getString("name"),i,ids.length());
    try{
@@ -210,8 +211,9 @@ public final class WorkService extends Service {
     }
    }catch(Exception e){if(stopped)break;String reason=e.getMessage()==null?"Upload failed":e.getMessage();outcomes.put(new JSONObject().put("id",row.getString("id")).put("name",row.optString("name")).put("status","error").put("message",reason));}
   }
-  Engine.call("resetCancel");stopped=false;JSONObject value=new JSONObject().put("outcomes",outcomes).put("requested",ids.length()).put("destination",target).put("preserveAlbums",body.optBoolean("preserveAlbums",false));
-  try{value.put("comparison",compare(true));}catch(Exception e){value.put("refreshError",e.getMessage());}return value;
+  boolean uploadStopped=stopped;Engine.call("resetCancel");JSONObject value=new JSONObject().put("outcomes",outcomes).put("requested",ids.length()).put("destination",target).put("preserveAlbums",body.optBoolean("preserveAlbums",false));
+  if(uploadStopped)value.put("refreshError","Upload stopped before the comparison refresh");else try{value.put("comparison",compare(true));}catch(Exception e){value.put("refreshError",e.getMessage());}
+  return value;
  }
  @Override public void onTimeout(int startId,int type){stopped=true;try{Engine.call("cancel");}catch(Exception ignored){}synchronized(lock){reserved=false;try{job.put("status","error").put("message","Android stopped the background task. Refresh before retrying.");}catch(Exception ignored){}}stopForeground(STOP_FOREGROUND_REMOVE);stopSelf();}
  @Override public IBinder onBind(Intent intent){return null;}

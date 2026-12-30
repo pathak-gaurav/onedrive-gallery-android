@@ -39,10 +39,10 @@ public final class MainActivity extends Activity {
     Uri uri=request.getUrl();if(!"https".equals(uri.getScheme())||!"app.local".equals(uri.getHost()))return response("text/plain",new byte[0],403);
     String path=uri.getPath();try{
      if(path!=null&&path.startsWith("/thumb/")){
-      String id=uri.getQueryParameter("id");if(id==null)throw new Exception("Missing image");byte[] bytes;
+      String id=uri.getQueryParameter("id"),drive=uri.getQueryParameter("drive");if(id==null)throw new Exception("Missing image");byte[] bytes;
       if(path.equals("/thumb/phone")){
        JSONObject row=Gallery.known(id);Bitmap image=getContentResolver().loadThumbnail(Uri.parse(row.getString("id")),new Size(480,480),null);ByteArrayOutputStream out=new ByteArrayOutputStream();image.compress(Bitmap.CompressFormat.JPEG,85,out);image.recycle();bytes=out.toByteArray();
-      }else{Engine.init(MainActivity.this);bytes=Base64.getDecoder().decode(Engine.call("thumbnail",new JSONObject().put("id",id)).getString("data"));}
+      }else{Engine.init(MainActivity.this);bytes=Base64.getDecoder().decode(Engine.call("thumbnail",new JSONObject().put("id",id).put("driveId",drive==null?"":drive)).getString("data"));}
       return response("image/jpeg",bytes,200);
      }
      String name="/".equals(path)?"index.html":path.substring(1);if(!java.util.Set.of("index.html","app.mjs","model.mjs","gallery-model.mjs","style.css","licenses.html").contains(name))return response("text/plain",new byte[0],404);
@@ -97,8 +97,8 @@ public final class MainActivity extends Activity {
       case "confirmPhoneDelete":
        PendingIntent deletion=PhoneDeletion.confirmation(MainActivity.this,body.getString("token"));runOnUiThread(()->{try{startIntentSenderForResult(deletion.getIntentSender(),17,null,0,0,0);}catch(Exception e){PhoneDeletion.finished();Toast.makeText(MainActivity.this,"Android could not open the deletion confirmation",Toast.LENGTH_LONG).show();}});value=new JSONObject().put("ok",true);break;
       case "preview":
-       String source=body.getString("source"),fileId=body.getString("id");if(!java.util.Set.of("phone","cloud").contains(source))throw new Exception("Unsupported preview source");if(source.equals("phone"))Gallery.known(fileId);
-       runOnUiThread(()->startActivity(new Intent(MainActivity.this,PreviewActivity.class).putExtra("source",source).putExtra("id",fileId)));value=new JSONObject().put("ok",true);break;
+       String source=body.getString("source"),fileId=body.getString("id");final String driveId=body.optString("driveId","");if(!java.util.Set.of("phone","cloud").contains(source))throw new Exception("Unsupported preview source");if(source.equals("phone"))Gallery.known(fileId);
+       runOnUiThread(()->startActivity(new Intent(MainActivity.this,PreviewActivity.class).putExtra("source",source).putExtra("id",fileId).putExtra("driveId",driveId)));value=new JSONObject().put("ok",true);break;
       case "cancel":WorkService.stopped=true;Engine.call("cancel");value=new JSONObject().put("ok",true);break;
       case "scanReport":value=Engine.call("scanReport",new JSONObject().put("includeShared",includeShared()));break;
       case "explainMatch":

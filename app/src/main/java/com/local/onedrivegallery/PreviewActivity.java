@@ -34,9 +34,9 @@ public final class PreviewActivity extends Activity {
      item=Gallery.known(id);String type=item.getString("type");if(type.equals("video")){Uri uri=Uri.parse(item.getString("id"));runOnUiThread(()->play(uri,item.optString("name")));return;}
      Uri uri=Uri.parse(item.getString("id"));Bitmap decoded=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),uri),(decoder,info,src)->{int w=info.getSize().getWidth(),h=info.getSize().getHeight();double scale=Math.min(1,2048.0/Math.max(w,h));decoder.setTargetSize(Math.max(1,(int)(w*scale)),Math.max(1,(int)(h*scale)));decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);});showImage(decoded,item.optString("name"));
     }else{
-     Engine.init(this);item=Engine.call("preview",new JSONObject().put("id",id));webUrl=item.optString("webUrl");String type=item.getString("type");
+     Engine.init(this);item=Engine.call("preview",new JSONObject().put("id",id).put("driveId",getIntent().getStringExtra("driveId")));webUrl=item.optString("webUrl");String type=item.getString("type");
      if(type.equals("video")){Uri uri=Uri.parse(item.getString("url"));runOnUiThread(()->play(uri,item.optString("name")+" · streaming from OneDrive"));}
-     else if(type.equals("image")){JSONObject thumb=Engine.call("thumbnail",new JSONObject().put("id",id));byte[] data=java.util.Base64.getDecoder().decode(thumb.getString("data"));Bitmap decoded=BitmapFactory.decodeByteArray(data,0,data.length);if(decoded==null)throw new Exception("No image preview available");showImage(decoded,item.optString("name")+" · OneDrive thumbnail");}
+     else if(type.equals("image")){JSONObject thumb=Engine.call("thumbnail",new JSONObject().put("id",id).put("driveId",getIntent().getStringExtra("driveId")));byte[] data=java.util.Base64.getDecoder().decode(thumb.getString("data"));Bitmap decoded=BitmapFactory.decodeByteArray(data,0,data.length);if(decoded==null)throw new Exception("No image preview available");showImage(decoded,item.optString("name")+" · OneDrive thumbnail");}
      else runOnUiThread(()->{openOneDrive();finish();});
     }
    }catch(Exception e){runOnUiThread(()->{status.setText("Preview unavailable: "+e.getMessage());addBrowserButton();});}
